@@ -32,6 +32,16 @@ export class BoardModel {
   pickOptions: string[] = [];
   pickIdx = 0;
 
+  /** The lanes selection/rendering operate on: filtered view when set. */
+  private visible(): Lane[] {
+    return visibleLanes(this, defaultMatch);
+  }
+
+  /** The lane the selection currently addresses. */
+  currentLane(): Lane | undefined {
+    return this.visible()[Math.min(this.laneIdx, this.visible().length - 1)];
+  }
+
   setLanes(lanes: Lane[]): void {
     this.lanes = lanes;
     this.laneIdx = clamp(this.laneIdx, 0, Math.max(0, lanes.length - 1));
@@ -40,7 +50,7 @@ export class BoardModel {
   }
 
   selectedCard(): Card | undefined {
-    return this.lanes[this.laneIdx]?.cards[this.cardIdx];
+    return this.currentLane()?.cards[this.cardIdx];
   }
 
   left(): void {
@@ -79,7 +89,7 @@ export class BoardModel {
       this.detailScroll = Math.min(max, this.detailScroll + 1);
       return;
     }
-    const len = this.lanes[this.laneIdx]?.cards.length ?? 0;
+    const len = this.currentLane()?.cards.length ?? 0;
     this.cardIdx = Math.min(Math.max(0, len - 1), this.cardIdx + 1);
   }
 
@@ -111,7 +121,12 @@ export class BoardModel {
 
   confirmInput(): string {
     const value = this.inputBuffer;
-    if (this.inputPurpose === "filter") this.filter = value;
+    if (this.inputPurpose === "filter") {
+      this.filter = value;
+      // Selection restarts at the top of the filtered view.
+      this.laneIdx = 0;
+      this.cardIdx = 0;
+    }
     this.mode = "browse";
     this.inputBuffer = "";
     return value;
@@ -119,6 +134,7 @@ export class BoardModel {
 
   clearFilter(): void {
     this.filter = "";
+    this.cardIdx = 0;
   }
 
   startPick(options: string[]): boolean {

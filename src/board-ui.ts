@@ -8,14 +8,14 @@ import type { CardsClient } from "./client.ts";
 import { cardDetail } from "./format.ts";
 import { BoardModel, defaultMatch, visibleLanes, type Lane } from "./board-model.ts";
 import {
-  plainPalette,
   renderDetail,
   renderFooter,
-  renderHeader,
   renderHelp,
   renderInput,
-  renderLanes,
+  renderLaneLine,
+  renderList,
   renderPicker,
+  renderTabs,
   type Palette,
 } from "./board-view.ts";
 import { SseStream } from "./sse.ts";
@@ -42,8 +42,12 @@ function paletteFrom(theme: Theme): Palette {
     accent: (s) => theme.fg("accent", s),
     dim: (s) => theme.fg("dim", s),
     muted: (s) => theme.fg("muted", s),
-    selected: (s) => theme.fg("success", theme.bold(s)),
+    green: (s) => theme.fg("success", s),
     warn: (s) => theme.fg("warning", s),
+    purple: (s) => theme.fg("accent", theme.bold(s)),
+    bold: (s) => theme.bold(s),
+    underline: (s) => theme.underline(s),
+    selectedBg: theme.getBgAnsi("selectedBg"),
   };
 }
 
@@ -57,6 +61,7 @@ export class CardsBoardComponent {
   private loading = true;
   private lastReload = 0;
   private disposed = false;
+  private columns: string[] = [];
 
   constructor(deps: BoardDeps, theme: Theme, invalidateFn: () => void) {
     this.deps = deps;
@@ -83,6 +88,7 @@ export class CardsBoardComponent {
       const ws = await client.workspace();
       const board = (ws.boards ?? {})[this.deps.boardId] as { columns?: string[] } | undefined;
       const columns = board?.columns ?? [];
+      this.columns = columns;
       const lanes: Lane[] = [];
       for (const col of columns) {
         lanes.push({ id: col, cards: await client.listCards({ board_id: boardId, status: col }) });
@@ -288,7 +294,6 @@ export class CardsBoardComponent {
 
   render(width: number): string[] {
     const m = this.model;
-    const backend = this.deps.session.mode === "http" ? (this.deps.session.url ?? "http") : `cli · ${this.deps.session.workspaceDir}`;
     if (this.loading) return ["", this.p.dim("  loading board…")];
     if (m.mode === "help") return renderHelp(this.p);
     if (m.mode === "detail") return renderDetail(m, width, this.p);
@@ -297,11 +302,15 @@ export class CardsBoardComponent {
       return renderPicker(m, `move ${card ? shortId(card.id) : ""} from ${card?.status ?? "?"} →`, this.p);
     }
     const lanes = visibleLanes(m, defaultMatch);
+    const activeLane = lanes[Math.min(m.laneIdx, lanes.length - 1)] ?? { id: "?", cards: [] };
     const lines = [
-      ...renderHeader(m, this.deps.boardName, backend, this.p),
-      ...renderLanes(m, lanes, width, this.p),
+      renderTabs(m, this.p, width),
+      renderLaneLine(m, activeLane, this.p),
+      ...renderList(m, activeLane, this.columns, this.deps.session.actor, width, this.p),
     ];
     if (m.mode === "input") lines.push(renderInput(m, this.p));
+    const backend = this.deps.session.mode === "http" ? (this.deps.session.url ?? "http") : `cli · ${this.deps.session.workspaceDir}`;
+    lines.push(this.p.dim(`${this.deps.boardName} · ${backend}`));
     lines.push(...renderFooter(m, this.p));
     return lines;
   }
