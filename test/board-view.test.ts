@@ -85,3 +85,43 @@ test("tabs render lane names + counts, active underlined", () => {
   assert.match(tabs, /DONE 0/);
   assert.match(tabs, /│/);
 });
+
+test("styled detail: sections present, lines wrap to width", async () => {
+  const { cardDetailStyled } = await import("../src/board-detail.ts");
+  const c = card({
+    owner: "pi",
+    fields: {
+      description: "a long description sentence that should wrap cleanly across the available width without breaking mid-escape",
+      branch: "feat/x",
+      work_log: [{ author: "pi", commit_hash: "abc1234", notes: "did things", timestamp: "2026-07-18T10:00:00Z" }],
+    },
+    links: [{ type_id: "depends-on", target: "card_fc89916f87be4907b219d3a0426411ed" }],
+    comments: [{ author: "foz", body: "looks good", created_at: "2026-07-18T11:00:00Z" }],
+  });
+  const lines = cardDetailStyled(c, 60, "pi", plainPalette);
+  const text = lines.join("\n");
+  assert.match(text, /#0391870a A reasonably long card title/);
+  assert.match(text, /description/);
+  assert.match(text, /branch:/);
+  assert.match(text, /work_log \(1\)/);
+  assert.match(text, /pi · abc1234/);
+  assert.match(text, /links \(1\)/);
+  assert.match(text, /depends-on → fc89916f/);
+  assert.match(text, /comments \(1\)/);
+  assert.match(text, /foz/);
+  for (const line of lines) {
+    assert.ok(visibleWidth(line) <= 62, `line too wide: ${JSON.stringify(line)}`);
+  }
+});
+
+test("renderDetail pads to constant height (pinned footer)", async () => {
+  const { MAX_DETAIL_ROWS, renderDetail } = await import("../src/board-view.ts");
+  const m = new BoardModel();
+  m.openDetail(["one", "two"]);
+  const short = renderDetail(m, 60, plainPalette);
+  assert.equal(short.length, MAX_DETAIL_ROWS + 1, "short content padded to page height");
+  m.openDetail(Array.from({ length: 50 }, (_, i) => `line ${i}`));
+  m.detailScroll = 5;
+  const long = renderDetail(m, 60, plainPalette);
+  assert.equal(long.length, MAX_DETAIL_ROWS + 1, "long content also exactly page height (+↓more inside)");
+});

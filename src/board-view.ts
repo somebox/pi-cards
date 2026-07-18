@@ -168,15 +168,20 @@ export { visibleWidth };
 
 export const MAX_DETAIL_ROWS = 20;
 
-/** Detail view: scrolled slice of pre-built lines. */
+/** Detail view: scrolled slice of pre-built lines. Constant total height
+ * (head + ↑/content/↓ + padding) so the footer stays pinned. */
 export function renderDetail(model: BoardModel, width: number, p: Palette): string[] {
-  const slice = model.detailLines.slice(model.detailScroll, model.detailScroll + MAX_DETAIL_ROWS);
-  const more = model.detailScroll + MAX_DETAIL_ROWS < model.detailLines.length;
+  const head = p.accent("card detail") + p.dim("  (j/k scroll · esc back)");
+  const total = model.detailLines.length;
   const top = model.detailScroll > 0;
-  const lines = [p.accent("card detail") + p.dim("  (j/k scroll · esc back)")];
+  const budget = MAX_DETAIL_ROWS - 1 - (top ? 1 : 0); // head + optional ↑
+  const slice = model.detailLines.slice(model.detailScroll, model.detailScroll + budget);
+  const more = model.detailScroll + slice.length < total;
+  const lines = [head];
   if (top) lines.push(p.dim("  ↑ more"));
   for (const line of slice) lines.push(truncateToWidth(line, width));
   if (more) lines.push(p.dim("  ↓ more"));
+  while (lines.length < MAX_DETAIL_ROWS + 1) lines.push("");
   return lines;
 }
 

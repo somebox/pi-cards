@@ -21,6 +21,8 @@ export class BoardModel {
   mode: BoardMode = "browse";
   detailScroll = 0;
   detailLines: string[] = [];
+  /** Visible page size for detail mode (set by the component). */
+  detailPageSize = 20;
   statusMsg = "";
   /** live-refresh hint: "sse" (live), "manual" (press r), "" (none). */
   refreshHint: "sse" | "manual" | "" = "";
@@ -85,7 +87,8 @@ export class BoardModel {
       return;
     }
     if (this.mode === "detail") {
-      const max = Math.max(0, this.detailLines.length - 1);
+      // Stop at the last full page — the footer stays pinned (no overshoot).
+      const max = Math.max(0, this.detailLines.length - this.detailPageSize);
       this.detailScroll = Math.min(max, this.detailScroll + 1);
       return;
     }

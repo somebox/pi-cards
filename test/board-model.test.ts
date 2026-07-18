@@ -76,12 +76,12 @@ test("defaultMatch hits title, short id, owner, status, tags", () => {
   assert.ok(!defaultMatch("zzz", c));
 });
 
-test("detail scroll clamps", () => {
+test("detail scroll stops at the last full page (footer pinned)", () => {
   const m = model();
   m.openDetail(Array.from({ length: 30 }, (_, i) => `line ${i}`));
   assert.equal(m.mode, "detail");
   for (let i = 0; i < 40; i++) m.down();
-  assert.equal(m.detailScroll, 29);
+  assert.equal(m.detailScroll, 10, "max scroll = lines(30) - pageSize(20)");
   for (let i = 0; i < 40; i++) m.up();
   assert.equal(m.detailScroll, 0);
 });

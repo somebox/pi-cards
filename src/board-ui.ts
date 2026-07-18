@@ -5,9 +5,10 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import type { CardsClient } from "./client.ts";
-import { cardDetail } from "./format.ts";
+import { cardDetailStyled } from "./board-detail.ts";
 import { BoardModel, defaultMatch, visibleLanes, type Lane } from "./board-model.ts";
 import {
+  MAX_DETAIL_ROWS,
   renderDetail,
   renderFooter,
   renderHelp,
@@ -62,6 +63,7 @@ export class CardsBoardComponent {
   private lastReload = 0;
   private disposed = false;
   private columns: string[] = [];
+  private lastWidth = 80;
 
   constructor(deps: BoardDeps, theme: Theme, invalidateFn: () => void) {
     this.deps = deps;
@@ -69,6 +71,7 @@ export class CardsBoardComponent {
     this.invalidateFn = invalidateFn;
     this.p = paletteFrom(theme);
     this.model.refreshHint = deps.session.mode === "http" ? "sse" : "manual";
+    this.model.detailPageSize = MAX_DETAIL_ROWS;
     void this.reload();
     this.startSse();
   }
@@ -263,7 +266,7 @@ export class CardsBoardComponent {
     else if (data === "k" || matchesKey(data, "up")) m.up();
     else if (matchesKey(data, "return")) {
       const card = m.selectedCard();
-      if (card) m.openDetail(cardDetail(card).split("\n"));
+      if (card) m.openDetail(cardDetailStyled(card, this.lastWidth, this.deps.session.actor, this.p));
     } else if (data === "/") {
       m.startInput("filter");
     } else if (matchesKey(data, "escape") && m.filter !== "") {
@@ -294,9 +297,10 @@ export class CardsBoardComponent {
 
   render(width: number): string[] {
     const m = this.model;
+    this.lastWidth = width;
     if (this.loading) return ["", this.p.dim("  loading board…")];
     if (m.mode === "help") return renderHelp(this.p);
-    if (m.mode === "detail") return renderDetail(m, width, this.p);
+    if (m.mode === "detail") return [...renderDetail(m, width, this.p), ...renderFooter(m, this.p)];
     if (m.mode === "pick-status") {
       const card = m.selectedCard();
       return renderPicker(m, `move ${card ? shortId(card.id) : ""} from ${card?.status ?? "?"} →`, this.p);
