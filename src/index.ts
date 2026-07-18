@@ -9,10 +9,12 @@ import { registerContext, registerMentionAutocomplete } from "./context.ts";
 import { requireClient, resolveSession, session } from "./session.ts";
 import { registerReadTools } from "./tools.ts";
 import { registerWriteTools } from "./tools-write.ts";
+import { registerWorkTool } from "./work-register.ts";
 
 export default function (pi: ExtensionAPI) {
   registerReadTools(pi, session);
   registerWriteTools(pi, session);
+  registerWorkTool(pi, session);
   registerCardsCommand(pi, session);
   registerContext(pi, session);
 

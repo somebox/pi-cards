@@ -27,7 +27,8 @@ import type { CardsConfig } from "./config.ts";
 export type BoardAction =
   | { kind: "comment"; cardId: string }
   | { kind: "new" }
-  | { kind: "edit-description"; cardId: string };
+  | { kind: "edit-description"; cardId: string }
+  | { kind: "work"; cardId: string };
 
 interface BoardDeps {
   session: SessionState;
@@ -287,8 +288,11 @@ export class CardsBoardComponent {
     } else if (data === "e") {
       const card = m.selectedCard();
       if (card) this.deps.done({ kind: "edit-description", cardId: card.id });
-    } else if (data === "w" || data === "g") {
-      m.say(`'${data}' lands in a later card (pi-cards series)`);
+    } else if (data === "w") {
+      const card = m.selectedCard();
+      if (card) this.deps.done({ kind: "work", cardId: card.id });
+    } else if (data === "g") {
+      m.say(`'g' lands in a later card (pi-cards series)`);
     } else if (data === "?") {
       m.mode = "help";
     }
@@ -387,6 +391,22 @@ export async function openBoard(
         ctx.ui.notify(`created ${shortId(card.id)}`, "info");
       } catch (err) {
         ctx.ui.notify(`create failed: ${(err as Error).message}`, "error");
+      }
+    } else if (action.kind === "work") {
+      const ok = await ctx.ui.confirm(
+        `work ${shortId(action.cardId)}`,
+        "Claim this card and run a subagent on it?",
+      );
+      if (ok) {
+        try {
+          const { runWorkById, runResultLine } = await import("./work-register.ts");
+          const r = await runWorkById(session, cfg, ctx.cwd, action.cardId, {}, (msg) =>
+            ctx.ui.setStatus("cards", msg),
+          );
+          ctx.ui.notify(runResultLine(r), r.ok ? "info" : "error");
+        } catch (err) {
+          ctx.ui.notify(`work failed: ${(err as Error).message}`, "error");
+        }
       }
     } else if (action.kind === "edit-description") {
       const card = await client.getCard(action.cardId);

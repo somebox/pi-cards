@@ -128,8 +128,60 @@ async function handle(
       await useCard(pi, s, rest[0]);
       return;
     }
+    if (sub === "work") {
+      // /cards work <id> [--force] [--keep] | /cards work --todo [--limit N] [--yes] [--status S]
+      const flags = new Set(rest.filter((a) => a.startsWith("--") && !a.includes(" ")));
+      const flagValue = (name: string): string | undefined => {
+        const i = rest.indexOf(name);
+        return i !== -1 ? rest[i + 1] : undefined;
+      };
+      const positional = rest.filter((a) => !a.startsWith("--") && a !== flagValue("--limit") && a !== flagValue("--status"));
+      const { runWorkById, runWorkBatch, runResultLine } = await import("./work-register.ts");
+      const notify = (msg: string) => {
+        if (ctx.hasUI) ctx.ui.setStatus("cards", msg);
+      };
+      if (flags.has("--todo")) {
+        if (!ctx.hasUI && !flags.has("--yes")) {
+          notifyOrPrint(ctx, "cards: /cards work --todo requires --yes in non-interactive modes", "error");
+          return;
+        }
+        const limit = Number(flagValue("--limit") ?? cfg.work?.batchLimit ?? 3);
+        const status = flagValue("--status") ?? "todo";
+        if (ctx.hasUI) {
+          const client = requireClient(s);
+          const candidates = await client.listCards({ board_id: s.board, status, limit });
+          const ok = await ctx.ui.confirm(
+            `work ${status} lane`,
+            `Run up to ${limit} card(s) sequentially?\n${candidates.map((c) => `  ${c.title}`).join("\n")}`,
+          );
+          if (!ok) return;
+        }
+        const { ran, stoppedReason } = await runWorkBatch(
+          s,
+          cfg,
+          ctx.cwd,
+          { status, limit },
+          notify,
+        );
+        const text = [...ran.map(runResultLine), stoppedReason].filter(Boolean).join("\n");
+        emit(pi, ctx, text || "(nothing ran)");
+        return;
+      }
+      const id = positional[0];
+      if (!id) throw new CardsError("validation_failed", "usage: /cards work <id> [--force] [--keep] | --todo [--limit N] [--yes]");
+      const r = await runWorkById(
+        s,
+        cfg,
+        ctx.cwd,
+        id,
+        { force: flags.has("--force"), keep: flags.has("--keep") },
+        notify,
+      );
+      emit(pi, ctx, `${runResultLine(r)}${r.summary ? `\n${r.summary}` : ""}`);
+      return;
+    }
     // Subcommands owned by later cards: explicit, not silent.
-    if (sub === "export" || sub === "work") {
+    if (sub === "export") {
       notifyOrPrint(ctx, `cards: /cards ${sub} lands in a later card (see pi-cards series)`, "warning");
       return;
     }

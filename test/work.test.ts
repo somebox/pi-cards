@@ -1,0 +1,232 @@
+// Unit tests for the execution flow: pure decisions + runCard/runBatch
+// orchestration with injected fakes (no real subagent, no real backend).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  CardsClient,
+  type Card,
+  type CardFilter,
+  type CreateCardInput,
+  type TakeNextInput,
+  type UpdateCardInput,
+  type WorkspaceInfo,
+} from "../src/client.ts";
+import { withDefaults } from "../src/config.ts";
+import { SessionState } from "../src/session.ts";
+import type { SubagentOptions, SubagentResult } from "../src/subagent.ts";
+import {
+  buildPrompt,
+  closeoutDecision,
+  hasAcceptanceCriteria,
+  preflight,
+  runBatch,
+  runCard,
+  type WorkDeps,
+} from "../src/work.ts";
+
+const TRANSITIONS = { backlog: ["todo"], todo: ["in_progress"], in_progress: ["review"], review: ["done", "in_progress"], done: [] };
+const COLUMNS = ["backlog", "todo", "in_progress", "review", "done"];
+
+function card(over: Partial<Card> = {}): Card {
+  return {
+    id: "card_0391870affcb460a8d252e928b635024",
+    type_id: "programming-task",
+    title: "Do the thing",
+    status: "todo",
+    owner: "",
+    fields: { description: "desc\n\nAcceptance:\n- it works", branch: "feat/x" },
+    links: [],
+    comments: [],
+    version: 1,
+    ...over,
+  };
+}
+
+class FakeClient extends CardsClient {
+  readonly mode = "http" as const;
+  state: Card;
+  log: string[] = [];
+  takeNextQueue: Array<Card | null> = [];
+  listResult: Card[] = [];
+  constructor(c: Card) {
+    super();
+    this.state = c;
+  }
+  private bump(patch: Partial<Card>): Card {
+    this.state = { ...this.state, ...patch, version: this.state.version + 1 };
+    return this.state;
+  }
+  async workspace(): Promise<WorkspaceInfo> {
+    return {};
+  }
+  async verifyWorkspace(): Promise<void> {}
+  async listCards(_f?: CardFilter): Promise<Card[]> {
+    return this.listResult;
+  }
+  async getCard(): Promise<Card> {
+    return this.state;
+  }
+  async createCard(): Promise<Card> {
+    throw new Error("n/a");
+  }
+  protected async updateCardOnce(_id: string, input: UpdateCardInput): Promise<Card> {
+    this.log.push(`update:${input.status ?? ""}`);
+    return this.bump({ status: input.status ?? this.state.status });
+  }
+  async addComment(_id: string, body: string): Promise<unknown> {
+    this.log.push(`comment:${body.split("\n")[0]}`);
+    return {};
+  }
+  async appendEntry(_id: string, field: string, entry: Record<string, unknown>): Promise<unknown> {
+    this.log.push(`append:${field}:${entry.author}:${entry.timestamp}`);
+    return {};
+  }
+  async claim(_id: string, _v: number, status?: string): Promise<Card> {
+    this.log.push(`claim:${status ?? ""}`);
+    return this.bump({ owner: "pi", status: status ?? this.state.status });
+  }
+  async release(): Promise<Card> {
+    this.log.push("release");
+    return this.bump({ owner: "" });
+  }
+  async takeNext(_input: TakeNextInput): Promise<Card | null> {
+    this.log.push("takeNext");
+    const next = this.takeNextQueue.shift() ?? null;
+    if (next) this.state = { ...next, owner: "pi", version: next.version + 1 };
+    if (next) this.log.push(`takeNext:${next.id.slice(5, 13)}`);
+    return next;
+  }
+  async exportState(): Promise<void> {}
+  async registerUser(): Promise<void> {}
+}
+
+function deps(client: FakeClient, spawnResult: SubagentResult, cfg = withDefaults({})): WorkDeps {
+  const session = new SessionState();
+  session.client = client;
+  session.actor = "pi";
+  session.board = "engineering";
+  return {
+    session,
+    client,
+    cfg,
+    cwd: "/repo",
+    columns: COLUMNS,
+    transitions: TRANSITIONS,
+    hasWorkLog: true,
+    spawn: async (_opts: SubagentOptions) => spawnResult,
+    exec: async (cmd: string, args: string[]) => {
+      if (args[0] === "rev-parse") return { stdout: "abc1234\n", code: 0 };
+      if (args[0] === "diff") return { stdout: " 1 file changed, 2 insertions(+)\n", code: 0 };
+      return { stdout: "", code: 1 };
+    },
+    now: () => new Date("2026-07-18T16:00:00Z"),
+  };
+}
+
+const SUCCESS: SubagentResult = { text: "implemented and tested", exitCode: 0, aborted: false };
+const FAILURE: SubagentResult = { text: "", exitCode: 1, aborted: false, error: "pi exited 1" };
+
+// ---------- pure decisions ----------
+
+test("preflight: refuses other-owned and terminal cards; force overrides", () => {
+  assert.match(preflight(card({ owner: "foz" }), "pi", {}) ?? "", /owned by foz/);
+  assert.equal(preflight(card({ owner: "foz" }), "pi", { force: true }), null);
+  assert.match(preflight(card({ status: "done" }), "pi", { terminalStatus: "done" }) ?? "", /already done/);
+  assert.equal(preflight(card({ owner: "pi" }), "pi", { terminalStatus: "done" }), null);
+});
+
+test("closeoutDecision: success → review; autoDone requires acceptance; failure releases unless keep", () => {
+  const c = card({ status: "in_progress" });
+  assert.deepEqual(closeoutDecision(true, c, TRANSITIONS, withDefaults({})), { kind: "success", transition: "review", release: false });
+  assert.deepEqual(
+    closeoutDecision(true, card({ status: "review" }), TRANSITIONS, withDefaults({ work: { autoDone: true, batchLimit: 3 } })),
+    { kind: "success", transition: "done", release: false },
+    "autoDone + Acceptance: + done offered (from review) → done",
+  );
+  const noAcceptance = card({ status: "in_progress", fields: { description: "no criteria here" } });
+  assert.deepEqual(
+    closeoutDecision(true, noAcceptance, TRANSITIONS, withDefaults({ work: { autoDone: true, batchLimit: 3 } })),
+    { kind: "success", transition: "review", release: false },
+  );
+  assert.deepEqual(closeoutDecision(false, c, TRANSITIONS, withDefaults({})), { kind: "failure", release: true });
+  assert.deepEqual(closeoutDecision(false, c, TRANSITIONS, withDefaults({}), { keep: true }), { kind: "failure", release: false });
+});
+
+test("hasAcceptanceCriteria + buildPrompt sections", () => {
+  assert.ok(hasAcceptanceCriteria("x\nAcceptance:\n- a"));
+  assert.ok(!hasAcceptanceCriteria("nothing"));
+  const c = card({
+    links: [{ type_id: "depends-on", target: "card_fc89916f87be4907b219d3a0426411ed" }],
+    comments: [{ author: "foz", body: "first line\nsecond" }],
+  });
+  const prompt = buildPrompt(c, new Map([["card_fc89916f87be4907b219d3a0426411ed", "Client card"]]));
+  assert.match(prompt, /Card 0391870a \(programming-task\): Do the thing/);
+  assert.match(prompt, /Acceptance:/);
+  assert.match(prompt, /depends-on → Client card/);
+  assert.match(prompt, /foz: first line/);
+});
+
+// ---------- orchestration ----------
+
+test("runCard success: claim(in_progress) → spawn → worklog(UTC) → comment → review", async () => {
+  const client = new FakeClient(card());
+  const r = await runCard(deps(client, SUCCESS), client.state.id);
+  assert.equal(r.ok, true);
+  assert.equal(r.transition, "review");
+  assert.equal(r.workLogAppended, true);
+  assert.equal(r.commentPosted, true);
+  assert.deepEqual(client.log.slice(0, 1), ["claim:in_progress"]);
+  const append = client.log.find((l) => l.startsWith("append:work_log:"));
+  assert.ok(append?.includes("pi:2026-07-18T16:00:00.000Z"), `UTC ISO timestamp: ${append}`);
+  assert.ok(client.log.includes("update:review"));
+  assert.equal(client.state.owner, "pi");
+});
+
+test("runCard failure: failure comment + release, no transition", async () => {
+  const client = new FakeClient(card());
+  const r = await runCard(deps(client, FAILURE), client.state.id);
+  assert.equal(r.ok, false);
+  assert.equal(r.transition, undefined);
+  assert.equal(r.released, true);
+  assert.ok(client.log.some((l) => l.startsWith("comment:failed:")));
+  assert.ok(!client.log.includes("update:review"));
+});
+
+test("runCard preflight refuses other-owned without force", async () => {
+  const client = new FakeClient(card({ owner: "foz" }));
+  const r = await runCard(deps(client, SUCCESS), client.state.id);
+  assert.equal(r.ok, false);
+  assert.equal(r.stage, "preflight");
+  assert.match(r.error ?? "", /owned by foz/);
+  assert.equal(client.log.length, 0, "no side effects on refusal");
+});
+
+test("runBatch: limit + failure stop + handoff comment", async () => {
+  const c1 = card({ id: "card_11111111111111111111111111111111", title: "one" });
+  const c2 = card({ id: "card_22222222222222222222222222222222", title: "two" });
+  const client = new FakeClient(c1);
+  client.takeNextQueue = [c1, c2];
+  client.listResult = [card({ id: "card_33333333333333333333333333333333", owner: "" })];
+  // First run succeeds (takeNext sets state to c1), second fails.
+  let call = 0;
+  const d = deps(client, SUCCESS);
+  d.spawn = async () => (call++ === 0 ? SUCCESS : FAILURE);
+  const { ran, stoppedReason } = await runBatch(d, { status: "todo", limit: 3 });
+  assert.equal(ran.length, 2);
+  assert.equal(ran[0].ok, true);
+  assert.equal(ran[1].ok, false);
+  assert.match(stoppedReason, /stopped:/);
+  assert.ok(
+    client.log.some((l) => l.startsWith("comment:not started in this batch")),
+    "handoff comment on the next unstarted card",
+  );
+});
+
+test("runBatch: empty lane after re-issue stops cleanly", async () => {
+  const client = new FakeClient(card());
+  client.takeNextQueue = [null, null];
+  const { ran, stoppedReason } = await runBatch(deps(client, SUCCESS), { status: "todo", limit: 3 });
+  assert.equal(ran.length, 0);
+  assert.match(stoppedReason, /lane todo empty/);
+  assert.equal(client.log.filter((l) => l === "takeNext").length, 2, "re-issued exactly once");
+});
