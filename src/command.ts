@@ -180,9 +180,11 @@ async function handle(
       emit(pi, ctx, `${runResultLine(r)}${r.summary ? `\n${r.summary}` : ""}`);
       return;
     }
-    // Subcommands owned by later cards: explicit, not silent.
     if (sub === "export") {
-      notifyOrPrint(ctx, `cards: /cards ${sub} lands in a later card (see pi-cards series)`, "warning");
+      const { runExport } = await import("./sync-register.ts");
+      requireClient(s); // loud not_connected when unresolved
+      const res = await runExport(s);
+      emit(pi, ctx, `cards: ${res.message}`);
       return;
     }
     throw new CardsError(

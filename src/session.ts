@@ -17,6 +17,12 @@ export class SessionState {
   url?: string;
   /** Set after the actor is registered as a workspace user (spec §5.4). */
   actorRegistered = false;
+  /** Set by any successful mutation; consumed by autoExport:"idle". */
+  dirty = false;
+  /** Card claimed by this session (for interim worklog-on-turn). */
+  activeWorkCard?: string;
+  /** Last git HEAD seen by the turn-end interim worklog. */
+  lastSeenHead?: string;
   /** leading-8 short id → full id, refreshed on every list/get. */
   readonly shortIds = new Map<string, string>();
   /** leading-8 short id → card title (for #mention expansion). */

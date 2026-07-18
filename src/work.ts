@@ -175,6 +175,8 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
       ? "in_progress"
       : undefined;
     current = await client.claim(card.id, card.version, inProgress);
+    session.activeWorkCard = current.id;
+    session.dirty = true;
   }
 
   // One-hop link titles (best effort).
@@ -251,6 +253,8 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
 
   out.ok = ok;
   out.stage = "done";
+  if (out.released || ok) session.activeWorkCard = undefined;
+  session.dirty = true;
   if (!ok && !out.error) out.error = result.error ?? "subagent failed";
   return out;
 }
@@ -306,11 +310,11 @@ export async function runBatch(
 /** Default exec implementation (node execFile; used for git ops). */
 export async function defaultExec(cmd: string, args: string[], cwd: string) {
   try {
-    const { stdout } = await execFileP(cmd, args, { cwd, encoding: "utf8" });
-    return { stdout, code: 0 };
+    const { stdout, stderr } = await execFileP(cmd, args, { cwd, encoding: "utf8" });
+    return { stdout, stderr, code: 0 };
   } catch (err) {
-    const e = err as { stdout?: string; code?: number | null };
-    return { stdout: e.stdout ?? "", code: e.code ?? 1 };
+    const e = err as { stdout?: string; stderr?: string; code?: number | null };
+    return { stdout: e.stdout ?? "", stderr: e.stderr ?? "", code: e.code ?? 1 };
   }
 }
 

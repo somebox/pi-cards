@@ -38,6 +38,7 @@ export const writeHandlers = {
       const client = requireClient(session);
       const card = await client.createCard(params);
       session.refreshShortIds([card]);
+      session.dirty = true;
       const prefix = params.dry_run ? "dry-run — would create:" : "created:";
       return { text: `${prefix}\n${cardDetail(card)}`, card };
     } catch (err) {
@@ -95,6 +96,8 @@ export const writeHandlers = {
       await ensureActorRegistered(session);
       const client = requireClient(session);
       const card = await client.claim(params.id, params.version, params.status);
+      session.activeWorkCard = card.id;
+      session.dirty = true;
       return { text: `claimed by ${session.actor}:\n${compactRow(card)}`, card };
     } catch (err) {
       asToolError(err);

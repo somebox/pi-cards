@@ -7,6 +7,7 @@ import { registerCardsCommand } from "./command.ts";
 import { loadConfig } from "./config.ts";
 import { registerContext, registerMentionAutocomplete } from "./context.ts";
 import { requireClient, resolveSession, session } from "./session.ts";
+import { registerSyncHooks } from "./sync-register.ts";
 import { registerReadTools } from "./tools.ts";
 import { registerWriteTools } from "./tools-write.ts";
 import { registerWorkTool } from "./work-register.ts";
@@ -17,6 +18,7 @@ export default function (pi: ExtensionAPI) {
   registerWorkTool(pi, session);
   registerCardsCommand(pi, session);
   registerContext(pi, session);
+  registerSyncHooks(pi, session);
 
   pi.on("session_start", async (_event, ctx) => {
     try {
