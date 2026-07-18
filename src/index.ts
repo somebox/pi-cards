@@ -10,6 +10,7 @@ import { requireClient, resolveSession, session } from "./session.ts";
 import { registerSyncHooks } from "./sync-register.ts";
 import { registerReadTools } from "./tools.ts";
 import { registerWriteTools } from "./tools-write.ts";
+import { registerTypedToolsFromWorkspace } from "./tools-typed.ts";
 import { registerWorkTool } from "./work-register.ts";
 
 export default function (pi: ExtensionAPI) {
@@ -24,15 +25,14 @@ export default function (pi: ExtensionAPI) {
     try {
       const cfg = loadConfig(ctx.cwd);
       await resolveSession(session, ctx.cwd, cfg);
-      // Best-effort short-id cache warm; failures are non-fatal.
+      // Best-effort short-id cache warm + typed per-type tools.
       try {
-        const cards = await requireClient(session).listCards({
-          board_id: session.board,
-          limit: 200,
-        });
+        const client = requireClient(session);
+        const cards = await client.listCards({ board_id: session.board, limit: 200 });
         session.refreshShortIds(cards);
+        await registerTypedToolsFromWorkspace(pi, session, client);
       } catch {
-        // Cache stays empty; completions degrade gracefully.
+        // Cache stays empty; typed tools skipped (generic tools remain).
       }
       if (ctx.hasUI) {
         ctx.ui.setStatus(

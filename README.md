@@ -5,9 +5,8 @@ system: view the board in a pi session, use cards as discussion context, and
 let agents claim and execute cards — over the same versioned HTTP/CLI
 contracts as every other Cards client.
 
-> Status: early development (P0 scaffold). Design spec:
-> [`docs/design/pi-extension.md`](https://github.com/somebox/cards/blob/main/docs/design/pi-extension.md)
-> in the cards repo.
+Design spec:
+[`docs/design/pi-extension.md`](https://github.com/somebox/cards/blob/main/docs/design/pi-extension.md).
 
 ## Install
 
@@ -21,19 +20,99 @@ For development, install from a local checkout:
 pi install ~/src/pi-cards
 ```
 
-## Usage
+## What you get
 
-- `/cards` — view the workspace board (stub for now; full surface lands per
-  the design spec's phasing).
+- **`/cards`** — interactive board (TUI mode: lanes as tabs, full-width card
+  list, `h/l/j/k` nav, `enter` detail, `/` filter, `s` status move through
+  declared transitions, `o` owner, `m` claim/release, `c` comment, `n` new
+  card, `e` edit description, `w` work a card, `g` export to git, `?` help).
+  In rpc/print/json modes, the same command prints a text board.
+- **`/cards show|search|use|board|connect|work|export`** — card detail, FTS
+  search, context injection, board switching, backend status/re-resolve,
+  subagent execution, git persistence.
+- **Tools for the agent**: `cards_list`, `cards_get`, `cards_search`,
+  `cards_create`, `cards_update`, `cards_comment`, `cards_append_entry`,
+  `cards_claim`, `cards_release`, `cards_take_next`, `cards_work`, plus typed
+  `cards_create_<type>` / `cards_update_<type>` per card type in the
+  workspace (enum fields validated client-side).
+- **`#<short-id>` mentions** — autocomplete and expansion to
+  `[#id "title"]` before the prompt is sent.
+
+## Backends
+
+The extension picks one backend per session (see `/cards connect`):
+
+| | HTTP (preferred) | CLI (serverless) |
+|---|---|---|
+| When | `CARDS_URL`/config `url` set, or a matching server answers at `http://127.0.0.1:8787` | otherwise |
+| Live board refresh | SSE with `Last-Event-ID` resume | manual (`r` key) |
+| `cards_release` | works | `unsupported_backend` (no CLI verb) |
+
+Workspace resolution: config `workspace` → `$CARDS_WORKSPACE` → nearest
+`.cards/` walking up → `$CARDS_HOME`/`~/.cards`. Actor: config `actor` →
+`$CARDS_USER` → `$USER` → workspace `default_user` (optional `actorSuffix`).
+
+## Configuration
+
+`.pi/cards.json` (project) and `~/.pi/agent/cards.json` (user); project wins.
+See `examples/cards.json`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `workspace` | resolution chain | Workspace dir (or project root containing `.cards/`) |
+| `url` | `$CARDS_URL`, else probe :8787 | Force HTTP backend + base URL |
+| `actor` / `actorSuffix` | chain / `""` | Write identity |
+| `board` | workspace default | Board for `/cards` and tool defaults |
+| `autoExport` | `"off"` | `"shutdown"` / `"idle"` git export cadence |
+| `worklogOnTurn` | `false` | Interim work_log entries while a card is claimed |
+| `work.batchLimit` | `3` | Max cards per `/cards work --todo` run |
+| `work.autoDone` | `false` | Allow `review→done` when the card has an Acceptance section |
+
+## Write honesty
+
+Every mutation carries an `Idempotency-Key`; patches require the current
+`version` and retry a `version_conflict` exactly once (re-GET, re-apply,
+same key) before surfacing the structured error verbatim (including
+`valid_options`). `dry_run` is supported on create/update.
+
+## Design decisions
+
+- **No loader tool / dynamic tool loading.** Typed tools are
+  `2 × card types + 11` — small enough to keep always-registered. A
+  search-tools loader would add a failure mode for no measurable prompt
+  savings. Revisit if workspaces grow dozens of types.
+- **Subagent = `pi --mode json -p --no-session` subprocess**, isolated
+  behind one `spawnSubagent()` function (spec open question #3). The child
+  inherits this extension's tools (globally installed, or via `-e` in dev).
+- **Card bookkeeping is the orchestrator's job.** Subagent prompts forbid
+  card mutations; claim/worklog/comment/transition happen only in the
+  close-out path, with real git hashes and UTC timestamps.
+
+## Dogfood transcript (verified 2026-07-18)
+
+```console
+$ pi -p "/cards work card_57901d57…"   # installed package, no -e
+…
+$ cards get card_57901d57… --json
+owner: pi | status: review
+worklog: pi · 4c2eac4770 · 2026-07-18T19:47:10.454Z
+comment: pi : completed by pi (subagent run) / README.md | 80 ++++++++
+```
+
+A trivial probe card was claimed, worked by a subagent, and closed out
+(work_log with real git hash + UTC timestamp, diff-stat comment,
+`todo → review`) entirely by the extension itself.
 
 ## Development
 
 ```console
 npm install
-npm run typecheck
-npm test
+npm run typecheck   # tsc --noEmit
+npm test            # node --test (66 tests)
 ```
 
 Tests use a fixture workspace under `test/fixtures/workspace/` (definitions
 copied from the cards repo's demo workspace, seeded from `seed.jsonl`). The
 `cards` binary is located via `CARDS_BIN` (default: `cards` on `PATH`).
+Node's strip-only TS mode is a constraint: **erasable syntax only** (no
+parameter properties, no enums) — pinned by an import-guard test.

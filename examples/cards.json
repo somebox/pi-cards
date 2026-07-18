@@ -1,0 +1,10 @@
+{
+  "board": "engineering",
+  "actorSuffix": "-pi",
+  "autoExport": "off",
+  "worklogOnTurn": false,
+  "work": {
+    "batchLimit": 3,
+    "autoDone": false
+  }
+}
