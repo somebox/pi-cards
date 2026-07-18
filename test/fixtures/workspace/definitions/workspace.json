@@ -1,6 +1,6 @@
 {
-  "id": "demo",
-  "name": "Demo workspace",
+  "id": "pi-cards-fixture",
+  "name": "pi-cards fixture",
   "columns": [
     {
       "id": "backlog",
@@ -63,6 +63,8 @@
     "strict_fields": true,
     "tag_policy": "open",
     "default_user": "local-dev",
-    "persist_conditions": ["wip_exceeded"]
+    "persist_conditions": [
+      "wip_exceeded"
+    ]
   }
 }

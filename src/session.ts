@@ -15,6 +15,8 @@ export class SessionState {
   board?: string;
   mode?: "http" | "cli";
   url?: string;
+  /** Set after the actor is registered as a workspace user (spec §5.4). */
+  actorRegistered = false;
   /** leading-8 short id → full id, refreshed on every list/get. */
   readonly shortIds = new Map<string, string>();
 

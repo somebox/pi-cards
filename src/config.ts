@@ -42,5 +42,18 @@ export function projectConfigPath(cwd: string): string {
 export function loadConfig(cwd: string): CardsConfig {
   const user = readJsonFile(userConfigPath());
   const project = readJsonFile(projectConfigPath(cwd));
-  return { ...(user as CardsConfig), ...(project as CardsConfig) };
+  return withDefaults({ ...(user as CardsConfig), ...(project as CardsConfig) });
+}
+
+/** Spec §7 defaults (env overrides are applied in resolve.ts chains). */
+export function withDefaults(cfg: CardsConfig): CardsConfig {
+  return {
+    ...cfg,
+    autoExport: cfg.autoExport ?? "off",
+    worklogOnTurn: cfg.worklogOnTurn ?? false,
+    work: {
+      batchLimit: cfg.work?.batchLimit ?? 3,
+      autoDone: cfg.work?.autoDone ?? false,
+    },
+  };
 }
