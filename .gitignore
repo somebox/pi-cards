@@ -1,0 +1,5 @@
+node_modules/
+*.log
+work-cards.db
+work-cards.db-*
+.DS_Store

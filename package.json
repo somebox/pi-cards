@@ -1,0 +1,52 @@
+{
+  "name": "pi-cards",
+  "version": "0.1.0",
+  "description": "Pi agent extension for the Cards workspace system — board view, cards as context, agent-executable cards.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Somebox",
+  "homepage": "https://github.com/somebox/pi-cards#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/somebox/pi-cards.git"
+  },
+  "bugs": {
+    "url": "https://github.com/somebox/pi-cards/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "cards",
+    "kanban",
+    "ai-agent"
+  ],
+  "files": [
+    "src",
+    "prompts",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^0.80.10",
+    "@earendil-works/pi-coding-agent": "^0.80.10",
+    "@earendil-works/pi-tui": "^0.80.10",
+    "@types/node": "^24.0.0",
+    "typebox": "^1.3.6",
+    "typescript": "^5.4.5"
+  }
+}
