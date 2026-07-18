@@ -69,7 +69,12 @@ async function handle(
 
   try {
     if (sub === "") {
-      emit(pi, ctx, await boardText(s, cfg));
+      if (ctx.mode === "tui") {
+        const { openBoard } = await import("./board-ui.ts");
+        await openBoard(pi, s, cfg, ctx);
+      } else {
+        emit(pi, ctx, await boardText(s, cfg));
+      }
       return;
     }
     if (sub === "connect") {
@@ -117,8 +122,14 @@ async function handle(
       }
       return;
     }
+    if (sub === "use") {
+      if (!rest[0]) throw new CardsError("validation_failed", "usage: /cards use <id>");
+      const { useCard } = await import("./context.ts");
+      await useCard(pi, s, rest[0]);
+      return;
+    }
     // Subcommands owned by later cards: explicit, not silent.
-    if (sub === "use" || sub === "export" || sub === "work") {
+    if (sub === "export" || sub === "work") {
       notifyOrPrint(ctx, `cards: /cards ${sub} lands in a later card (see pi-cards series)`, "warning");
       return;
     }

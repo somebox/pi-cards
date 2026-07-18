@@ -19,10 +19,13 @@ export class SessionState {
   actorRegistered = false;
   /** leading-8 short id → full id, refreshed on every list/get. */
   readonly shortIds = new Map<string, string>();
+  /** leading-8 short id → card title (for #mention expansion). */
+  readonly titles = new Map<string, string>();
 
   refreshShortIds(cards: Card[]): void {
     for (const c of cards) {
       this.shortIds.set(shortId(c.id), c.id);
+      this.titles.set(shortId(c.id), c.title);
     }
   }
 }

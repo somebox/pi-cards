@@ -5,6 +5,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCardsCommand } from "./command.ts";
 import { loadConfig } from "./config.ts";
+import { registerContext, registerMentionAutocomplete } from "./context.ts";
 import { requireClient, resolveSession, session } from "./session.ts";
 import { registerReadTools } from "./tools.ts";
 import { registerWriteTools } from "./tools-write.ts";
@@ -13,6 +14,7 @@ export default function (pi: ExtensionAPI) {
   registerReadTools(pi, session);
   registerWriteTools(pi, session);
   registerCardsCommand(pi, session);
+  registerContext(pi, session);
 
   pi.on("session_start", async (_event, ctx) => {
     try {
@@ -33,6 +35,7 @@ export default function (pi: ExtensionAPI) {
           "cards",
           session.mode === "http" ? `cards · ${session.url}` : `cards · cli · ${session.workspaceDir}`,
         );
+        registerMentionAutocomplete(ctx, session);
       }
     } catch (err) {
       if (ctx.hasUI) {

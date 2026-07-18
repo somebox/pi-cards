@@ -1,0 +1,392 @@
+// Interactive board component (spec §6.1, card 5). Full-screen via
+// ctx.ui.custom in TUI mode; the caller falls back to the text board in
+// rpc/print/json. Actions needing a dialog (comment/new/edit) close the
+// component and are re-opened by openBoard's action loop.
+import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
+import { matchesKey } from "@earendil-works/pi-tui";
+import type { CardsClient } from "./client.ts";
+import { cardDetail } from "./format.ts";
+import { BoardModel, defaultMatch, visibleLanes, type Lane } from "./board-model.ts";
+import {
+  plainPalette,
+  renderDetail,
+  renderFooter,
+  renderHeader,
+  renderHelp,
+  renderInput,
+  renderLanes,
+  renderPicker,
+  type Palette,
+} from "./board-view.ts";
+import { SseStream } from "./sse.ts";
+import { shortId, type SessionState } from "./session.ts";
+import type { CardsConfig } from "./config.ts";
+
+/** Actions handed back to openBoard's dialog loop. */
+export type BoardAction =
+  | { kind: "comment"; cardId: string }
+  | { kind: "new" }
+  | { kind: "edit-description"; cardId: string };
+
+interface BoardDeps {
+  session: SessionState;
+  client: CardsClient;
+  boardId: string;
+  boardName: string;
+  transitions: Record<string, string[]>;
+  done: (action: BoardAction | null) => void;
+}
+
+function paletteFrom(theme: Theme): Palette {
+  return {
+    accent: (s) => theme.fg("accent", s),
+    dim: (s) => theme.fg("dim", s),
+    muted: (s) => theme.fg("muted", s),
+    selected: (s) => theme.fg("success", theme.bold(s)),
+    warn: (s) => theme.fg("warning", s),
+  };
+}
+
+export class CardsBoardComponent {
+  private readonly model = new BoardModel();
+  private readonly p: Palette;
+  private readonly deps: BoardDeps;
+  private readonly theme: Theme;
+  private readonly invalidateFn: () => void;
+  private sse?: SseStream;
+  private loading = true;
+  private lastReload = 0;
+  private disposed = false;
+
+  constructor(deps: BoardDeps, theme: Theme, invalidateFn: () => void) {
+    this.deps = deps;
+    this.theme = theme;
+    this.invalidateFn = invalidateFn;
+    this.p = paletteFrom(theme);
+    this.model.refreshHint = deps.session.mode === "http" ? "sse" : "manual";
+    void this.reload();
+    this.startSse();
+  }
+
+  invalidate(): void {
+    this.invalidateFn();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.sse?.close();
+  }
+
+  private async reload(): Promise<void> {
+    const { client, boardId } = this.deps;
+    try {
+      const ws = await client.workspace();
+      const board = (ws.boards ?? {})[this.deps.boardId] as { columns?: string[] } | undefined;
+      const columns = board?.columns ?? [];
+      const lanes: Lane[] = [];
+      for (const col of columns) {
+        lanes.push({ id: col, cards: await client.listCards({ board_id: boardId, status: col }) });
+      }
+      this.model.setLanes(lanes);
+      this.deps.session.refreshShortIds(lanes.flatMap((l) => l.cards));
+      this.loading = false;
+      this.model.say("");
+    } catch (err) {
+      this.loading = false;
+      this.model.say(`load failed: ${(err as Error).message}`);
+    }
+    if (!this.disposed) this.invalidate();
+  }
+
+  private startSse(): void {
+    if (this.deps.session.mode !== "http" || !this.deps.session.url) return;
+    const url = `${this.deps.session.url}/v1/events/stream?board_id=${encodeURIComponent(this.deps.boardId)}`;
+    const connect = (lastEventId?: string, retriesLeft = 2): void => {
+      if (this.disposed) return;
+      this.sse = new SseStream({
+        url,
+        lastEventId,
+        onEvent: () => {
+          const now = Date.now();
+          if (now - this.lastReload < 400) return; // debounce bursts
+          this.lastReload = now;
+          void this.reload();
+        },
+        onEnd: () => {
+          if (this.disposed) return;
+          const resume = this.sse?.lastEventId;
+          if (retriesLeft > 0) {
+            setTimeout(() => connect(resume, retriesLeft - 1), 1000);
+          } else {
+            this.model.refreshHint = "manual";
+            this.model.say("SSE offline — press r to refresh");
+            this.invalidate();
+          }
+        },
+      });
+      this.sse.start();
+    };
+    connect();
+  }
+
+  // ---------- async actions (fire-and-forget from handleInput) ----------
+
+  private async statusMove(): Promise<void> {
+    const card = this.model.selectedCard();
+    if (!card) return;
+    const targets = this.deps.transitions[card.status] ?? [];
+    if (!this.model.startPick(targets)) {
+      this.model.say(`no declared transitions from ${card.status}`);
+      this.invalidate();
+      return;
+    }
+    this.invalidate();
+  }
+
+  private async confirmStatusMove(): Promise<void> {
+    const card = this.model.selectedCard();
+    const target = this.model.confirmPick();
+    if (!card || !target) {
+      this.invalidate();
+      return;
+    }
+    try {
+      await this.deps.client.updateCard(card.id, { status: target }, card.version);
+      this.model.say(`${shortId(card.id)} → ${target}`);
+      await this.reload();
+    } catch (err) {
+      this.model.say((err as Error).message);
+      this.invalidate();
+    }
+  }
+
+  private async claimOrRelease(): Promise<void> {
+    const card = this.model.selectedCard();
+    if (!card) return;
+    const { client, session } = this.deps;
+    try {
+      if (!card.owner) {
+        await client.claim(card.id, card.version);
+        this.model.say(`${shortId(card.id)} claimed by ${session.actor}`);
+      } else if (card.owner === session.actor) {
+        if (session.mode !== "http") {
+          this.model.say("release needs the HTTP backend (no CLI verb)");
+          this.invalidate();
+          return;
+        }
+        await client.release(card.id, card.version);
+        this.model.say(`${shortId(card.id)} released`);
+      } else {
+        this.model.say(`owned by ${card.owner}`);
+        this.invalidate();
+        return;
+      }
+      await this.reload();
+    } catch (err) {
+      this.model.say((err as Error).message);
+      this.invalidate();
+    }
+  }
+
+  private async setOwner(owner: string): Promise<void> {
+    const card = this.model.selectedCard();
+    if (!card) return;
+    try {
+      await this.deps.client.updateCard(card.id, { owner }, card.version);
+      this.model.say(`${shortId(card.id)} owner → ${owner || "-"}`);
+      await this.reload();
+    } catch (err) {
+      this.model.say((err as Error).message);
+      this.invalidate();
+    }
+  }
+
+  // ---------- Component contract ----------
+
+  handleInput(data: string): void {
+    if (this.loading) return;
+    const m = this.model;
+
+    if (m.mode === "input") {
+      if (matchesKey(data, "return")) {
+        const purpose = m.inputPurpose;
+        const value = m.confirmInput();
+        if (purpose === "owner") void this.setOwner(value);
+      } else if (matchesKey(data, "escape")) {
+        m.closeOverlay();
+      } else if (matchesKey(data, "backspace")) {
+        m.inputBackspace();
+      } else if (data.length === 1 && data >= " ") {
+        m.inputChar(data);
+      }
+      this.invalidate();
+      return;
+    }
+
+    if (m.mode === "pick-status") {
+      if (matchesKey(data, "return")) void this.confirmStatusMove();
+      else if (matchesKey(data, "escape")) m.closeOverlay();
+      else if (data === "j" || matchesKey(data, "down")) m.down();
+      else if (data === "k" || matchesKey(data, "up")) m.up();
+      this.invalidate();
+      return;
+    }
+
+    if (m.mode === "help") {
+      if (matchesKey(data, "escape") || data === "q" || data === "?") m.closeOverlay();
+      this.invalidate();
+      return;
+    }
+
+    if (m.mode === "detail") {
+      if (matchesKey(data, "escape") || data === "q") m.closeOverlay();
+      else if (data === "j" || matchesKey(data, "down")) m.down();
+      else if (data === "k" || matchesKey(data, "up")) m.up();
+      this.invalidate();
+      return;
+    }
+
+    // browse
+    if (data === "q") {
+      this.deps.done(null);
+      return;
+    }
+    if (data === "h" || matchesKey(data, "left")) m.left();
+    else if (data === "l" || matchesKey(data, "right")) m.right();
+    else if (data === "j" || matchesKey(data, "down")) m.down();
+    else if (data === "k" || matchesKey(data, "up")) m.up();
+    else if (matchesKey(data, "return")) {
+      const card = m.selectedCard();
+      if (card) m.openDetail(cardDetail(card).split("\n"));
+    } else if (data === "/") {
+      m.startInput("filter");
+    } else if (matchesKey(data, "escape") && m.filter !== "") {
+      m.clearFilter();
+    } else if (data === "r") {
+      void this.reload();
+    } else if (data === "s") {
+      void this.statusMove();
+    } else if (data === "o") {
+      m.startInput("owner");
+    } else if (data === "m") {
+      void this.claimOrRelease();
+    } else if (data === "c") {
+      const card = m.selectedCard();
+      if (card) this.deps.done({ kind: "comment", cardId: card.id });
+    } else if (data === "n") {
+      this.deps.done({ kind: "new" });
+    } else if (data === "e") {
+      const card = m.selectedCard();
+      if (card) this.deps.done({ kind: "edit-description", cardId: card.id });
+    } else if (data === "w" || data === "g") {
+      m.say(`'${data}' lands in a later card (pi-cards series)`);
+    } else if (data === "?") {
+      m.mode = "help";
+    }
+    this.invalidate();
+  }
+
+  render(width: number): string[] {
+    const m = this.model;
+    const backend = this.deps.session.mode === "http" ? (this.deps.session.url ?? "http") : `cli · ${this.deps.session.workspaceDir}`;
+    if (this.loading) return ["", this.p.dim("  loading board…")];
+    if (m.mode === "help") return renderHelp(this.p);
+    if (m.mode === "detail") return renderDetail(m, width, this.p);
+    if (m.mode === "pick-status") {
+      const card = m.selectedCard();
+      return renderPicker(m, `move ${card ? shortId(card.id) : ""} from ${card?.status ?? "?"} →`, this.p);
+    }
+    const lanes = visibleLanes(m, defaultMatch);
+    const lines = [
+      ...renderHeader(m, this.deps.boardName, backend, this.p),
+      ...renderLanes(m, lanes, width, this.p),
+    ];
+    if (m.mode === "input") lines.push(renderInput(m, this.p));
+    lines.push(...renderFooter(m, this.p));
+    return lines;
+  }
+}
+
+/**
+ * Open the interactive board, running the close-reopen dialog loop for
+ * comment/new/edit-description actions. Returns when the user quits.
+ */
+export async function openBoard(
+  pi: ExtensionAPI,
+  session: SessionState,
+  cfg: CardsConfig,
+  ctx: ExtensionCommandContext,
+): Promise<void> {
+  const client = session.client;
+  if (!client) {
+    ctx.ui.notify("cards: not connected — run /cards connect first", "error");
+    return;
+  }
+  const ws = await client.workspace();
+  const boards = (ws.boards ?? {}) as Record<
+    string,
+    { name?: string; columns?: string[]; transitions?: Record<string, string[]>; card_type_ids?: string[] }
+  >;
+  const boardId = session.board ?? cfg.board ?? Object.keys(boards)[0];
+  const board = boards[boardId];
+  if (!board) {
+    ctx.ui.notify(`cards: no board "${boardId}"`, "error");
+    return;
+  }
+  const transitions = board.transitions ?? {};
+  const firstColumn = board.columns?.[0];
+
+  for (;;) {
+    const action = await ctx.ui.custom<BoardAction | null>((_tui, theme, _kb, done) => {
+      const component = new CardsBoardComponent(
+        { session, client, boardId, boardName: board.name ?? boardId, transitions, done },
+        theme,
+        () => _tui.requestRender(),
+      );
+      return component as unknown as import("@earendil-works/pi-tui").Component & { dispose?(): void };
+    });
+
+    if (action === null || action === undefined) return;
+
+    if (action.kind === "comment") {
+      const body = await ctx.ui.editor(`Comment on ${shortId(action.cardId)} (markdown):`, "");
+      if (body && body.trim() !== "") {
+        try {
+          await client.addComment(action.cardId, body);
+          ctx.ui.notify("comment added", "info");
+        } catch (err) {
+          ctx.ui.notify(`comment failed: ${(err as Error).message}`, "error");
+        }
+      }
+    } else if (action.kind === "new") {
+      const typeIds = board.card_type_ids ?? Object.keys((ws.card_types ?? {}) as Record<string, unknown>);
+      const typeId = await ctx.ui.select("Card type:", typeIds);
+      if (!typeId) continue;
+      const title = await ctx.ui.input("Title:");
+      if (!title) continue;
+      const description = await ctx.ui.editor("Description:", "");
+      const branch = await ctx.ui.input("Branch:", "feat/");
+      try {
+        const fields: Record<string, unknown> = {};
+        if (description && description.trim() !== "") fields.description = description;
+        if (branch && branch.trim() !== "") fields.branch = branch;
+        const card = await client.createCard({ type_id: typeId, title, fields, status: firstColumn });
+        ctx.ui.notify(`created ${shortId(card.id)}`, "info");
+      } catch (err) {
+        ctx.ui.notify(`create failed: ${(err as Error).message}`, "error");
+      }
+    } else if (action.kind === "edit-description") {
+      const card = await client.getCard(action.cardId);
+      const current = typeof card.fields.description === "string" ? card.fields.description : "";
+      const next = await ctx.ui.editor(`Edit description — ${shortId(card.id)}:`, current);
+      if (next !== undefined && next !== current) {
+        try {
+          await client.updateCard(card.id, { fields: { description: next } }, card.version);
+          ctx.ui.notify("description updated", "info");
+        } catch (err) {
+          ctx.ui.notify(`update failed: ${(err as Error).message}`, "error");
+        }
+      }
+    }
+  }
+}
