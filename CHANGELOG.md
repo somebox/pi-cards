@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 — 2026-07-19
+
+- **Markdown artifact is now a summary, not a board copy**: one table per
+  column (`Card | Type | Title | Owner | Tags | Summary`) — scannable on
+  GitHub. Titles truncate at 60 chars, summaries take the first
+  description line and truncate at a word boundary ≤100 chars (an
+  878-char single-line description was previously dumped in full).
+
 ## 0.2.0 — 2026-07-19
 
 - **Markdown roadmap artifact**: `/cards export` now also writes

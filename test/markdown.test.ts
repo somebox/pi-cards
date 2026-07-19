@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { Card } from "../src/client.ts";
-import { markdownCardLine, renderBoardMarkdown } from "../src/markdown.ts";
+import { markdownCardRow, renderBoardMarkdown, truncateWords } from "../src/markdown.ts";
 import { exportBoard, renderMarkdownFromFiles } from "../src/sync.ts";
 import { defaultExec } from "../src/work.ts";
 
@@ -25,7 +25,7 @@ function card(over: Partial<Card> = {}): Card {
 
 const BOARDS = [{ id: "engineering", name: "Engineering", columns: ["backlog", "todo", "in_progress", "review", "done"] }];
 
-test("renderBoardMarkdown: sections, oldest-first order, blocked marker, first-line desc", () => {
+test("renderBoardMarkdown: table sections, oldest-first, blocked marker, summary truncated", () => {
   const blocker = card({ id: "card_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1", title: "blocker", status: "in_progress", updated_at: "2026-07-01T00:00:00Z" });
   const blocked = card({
     id: "card_cccccccccccccccccccccccccccccccc1",
@@ -51,14 +51,14 @@ test("renderBoardMarkdown: sections, oldest-first order, blocked marker, first-l
   assert.match(md, /### todo \(2\)/);
   assert.match(md, /### in progress \(1\)/);
   assert.match(md, /### done \(1\)/);
+  assert.match(md, /\| Card \| Type \| Title \| Owner \| Tags \| Summary \|/);
   // oldest first within todo
   const iOlder = md.indexOf("older");
   const iBlocked = md.indexOf("blocked card");
   assert.ok(iOlder !== -1 && iBlocked !== -1 && iOlder < iBlocked, "oldest-first ordering");
-  assert.match(md, /- \*\*cccccccc\*\* · \[programming-task\] blocked card — pi · #feature · ⛔ #bbbbbbbb/);
-  assert.match(md, / {2}First real line\./);
+  assert.match(md, /\| \*\*cccccccc\*\* \| programming-task \| blocked card ⛔#bbbbbbbb \| pi \| #feature \| First real line\. \|/);
   assert.ok(!md.includes("Second line."), "first line only");
-  // determinism: same input → identical output
+  // determinism
   const md2 = renderBoardMarkdown({ workspaceName: "Demo", workspaceId: "demo", boards: BOARDS, cards: [blocked, blocker, older, doneCard] });
   assert.equal(md, md2);
 });
@@ -71,10 +71,33 @@ test("renderBoardMarkdown: done blockers don't mark; empty columns skipped", () 
   assert.ok(!md.includes("### review"), "empty columns skipped");
 });
 
-test("markdownCardLine without description is one line", () => {
-  const lines = markdownCardLine(card({ title: "plain" }), []);
-  assert.equal(lines.length, 1);
-  assert.match(lines[0], /- \*\*aaaaaaaa\*\* · \[programming-task\] plain/);
+test("truncation: an 878-char single-line description becomes a ≤101-char summary", () => {
+  const longDesc = "Done in 0212631 (this card's own platforms field was set with the new chip control's data shape). multiSelect: chips over the native select multiple — server-rendered chips/menu rows, Alpine toggles everywhere, and then even more prose that keeps going well past any reasonable summary budget for an overview document like this one is.";
+  assert.ok(longDesc.length > 200);
+  const c = card({ status: "todo", fields: { description: longDesc }, updated_at: "2026-07-01T00:00:00Z" });
+  const md = renderBoardMarkdown({ workspaceName: "D", workspaceId: "d", boards: BOARDS, cards: [c] });
+  assert.ok(!md.includes("keeps going well past"), "tail of the long description is cut");
+  const row = md.split("\n").find((l) => l.includes("aaaaaaaa")) ?? "";
+  const summaryCell = row.split(" | ")[5]?.replace(/\|$/, "").trim() ?? "";
+  assert.ok(summaryCell.length <= 101, `summary ≤ 101 chars, got ${summaryCell.length}`);
+  assert.match(summaryCell, /…$/);
+});
+
+test("truncateWords: word-boundary cut, no cut when short, pipes escaped in rows", () => {
+  assert.equal(truncateWords("short text", 60), "short text");
+  const long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+  const cut = truncateWords(long, 40);
+  assert.ok(cut.endsWith("…"));
+  assert.ok(cut.length <= 41);
+  assert.ok(!cut.includes("epsilon zeta eta "), "cut at a word boundary");
+  const c = card({ status: "todo", title: "a | b pipe", updated_at: "2026-07-01T00:00:00Z" });
+  const row = markdownCardRow(c, []);
+  assert.match(row, /a \\| b pipe/);
+});
+
+test("markdownCardRow without description shows an empty summary cell", () => {
+  const row = markdownCardRow(card({ title: "plain" }), []);
+  assert.equal(row, "**aaaaaaaa** | programming-task | plain | · | · | ");
 });
 
 // ---------- exportBoard markdown integration ----------
@@ -141,7 +164,7 @@ done
     const md = readFileSync(mdPath, "utf8");
     assert.match(md, /# MD Fixture — board overview/);
     assert.match(md, /### todo \(2\)/);
-    assert.match(md, /11111111\*\* · \[programming-task\] first/);
+    assert.match(md, /11111111\*\* \| programming-task \| first/);
     const committed = execFileSync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: root, encoding: "utf8" });
     assert.match(committed, /backlog\.jsonl/);
     assert.match(committed, /backlog\.md/);
