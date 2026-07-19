@@ -13,6 +13,7 @@ export interface CardsConfig {
   autoExport?: "off" | "shutdown" | "idle";
   worklogOnTurn?: boolean;
   work?: { batchLimit?: number; autoDone?: boolean };
+  sync?: { markdown?: boolean; markdownFile?: string; markdownCommand?: string };
 }
 
 function readJsonFile(p: string): Record<string, unknown> {
@@ -54,6 +55,11 @@ export function withDefaults(cfg: CardsConfig): CardsConfig {
     work: {
       batchLimit: cfg.work?.batchLimit ?? 3,
       autoDone: cfg.work?.autoDone ?? false,
+    },
+    sync: {
+      markdown: cfg.sync?.markdown ?? true,
+      markdownFile: cfg.sync?.markdownFile,
+      markdownCommand: cfg.sync?.markdownCommand,
     },
   };
 }

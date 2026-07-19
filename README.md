@@ -65,6 +65,9 @@ See `examples/cards.json`.
 | `board` | workspace default | Board for `/cards` and tool defaults |
 | `autoExport` | `"off"` | `"shutdown"` / `"idle"` git export cadence |
 | `worklogOnTurn` | `false` | Interim work_log entries while a card is claimed |
+| `sync.markdown` | `true` | Also write `backlog.md` (human-readable roadmap) on export |
+| `sync.markdownFile` | `"backlog.md"` | Markdown artifact filename |
+| `sync.markdownCommand` | — | Override generator: `<cmd> <workspace> <out>` runs instead; its output is committed |
 | `work.batchLimit` | `3` | Max cards per `/cards work --todo` run |
 | `work.autoDone` | `false` | Allow `review→done` when the card has an Acceptance section |
 

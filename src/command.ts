@@ -183,7 +183,7 @@ async function handle(
     if (sub === "export") {
       const { runExport } = await import("./sync-register.ts");
       requireClient(s); // loud not_connected when unresolved
-      const res = await runExport(s);
+      const res = await runExport(s, cfg);
       emit(pi, ctx, `cards: ${res.message}`);
       return;
     }

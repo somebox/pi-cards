@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — 2026-07-19
+
+- **Markdown roadmap artifact**: `/cards export` now also writes
+  `backlog.md` next to `backlog.jsonl` — a human-readable board overview
+  (per-board, per-column sections; short-id, title, type, owner, tags,
+  first description line, ⛔ blocked markers; oldest-first ordering),
+  committed in the same commit. Deterministic (snapshot-time header, no
+  volatile timestamps). Config: `sync.markdown: false` disables;
+  `sync.markdownCommand` overrides the generator entirely;
+  `sync.markdownFile` renames the output.
+- Snapshot parsing hardening: event lines (`card_created`/`card_deleted`)
+  are no longer miscounted as cards.
+
 ## 0.1.0 — 2026-07-18
 
 Initial release, built card-by-card via the pi-cards series on the cards

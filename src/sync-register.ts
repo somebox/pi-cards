@@ -7,10 +7,17 @@ import { exportBoard, type ExportResult } from "./sync.ts";
 import { defaultExec } from "./work.ts";
 
 /** Run the export for the session's workspace (shared by command/board/hooks). */
-export async function runExport(session: SessionState): Promise<ExportResult> {
+export async function runExport(session: SessionState, cfg?: CardsConfig): Promise<ExportResult> {
   return exportBoard({
     workspaceDir: session.workspaceDir,
     exec: defaultExec,
+    markdown: cfg?.sync
+      ? {
+          enabled: cfg.sync.markdown,
+          file: cfg.sync.markdownFile,
+          command: cfg.sync.markdownCommand,
+        }
+      : undefined,
   });
 }
 
@@ -73,7 +80,7 @@ export function registerSyncHooks(pi: ExtensionAPI, session: SessionState): void
   pi.on("session_shutdown", async (_event, ctx) => {
     if (cfg.autoExport !== "shutdown" || !session.client) return;
     try {
-      const res = await runExport(session);
+      const res = await runExport(session, cfg);
       if (ctx.hasUI) ctx.ui.notify(`cards: ${res.message}`, "info");
     } catch (err) {
       if (ctx.hasUI) ctx.ui.notify(`cards: export failed (${(err as Error).message})`, "warning");
@@ -86,7 +93,7 @@ export function registerSyncHooks(pi: ExtensionAPI, session: SessionState): void
       if (cfg.autoExport !== "idle" || !session.dirty || !session.client) return;
       session.dirty = false;
       try {
-        await runExport(session);
+        await runExport(session, cfg);
       } catch {
         // Auto export is best-effort; surface nothing mid-session.
       }

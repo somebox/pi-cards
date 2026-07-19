@@ -1,8 +1,19 @@
 // Git board persistence (spec §6.6): board state rides in git via the CLI
 // exporter — backlog.jsonl is never hand-written. Commit only when the
 // export changed something; never push.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Card } from "./client.ts";
+import { renderBoardMarkdown, type MarkdownBoardDef } from "./markdown.ts";
+
+export interface MarkdownSyncOptions {
+  /** Default true — render backlog.md alongside backlog.jsonl. */
+  enabled?: boolean;
+  /** Output filename inside the workspace dir (default "backlog.md"). */
+  file?: string;
+  /** Override generator: `<command> <workspaceDir> <outFile>` — we run it and commit its output. */
+  command?: string;
+}
 
 export interface SyncDeps {
   /** Workspace dir (holds definitions/; backlog.jsonl is written here). */
@@ -10,6 +21,7 @@ export interface SyncDeps {
   /** cards binary (default $CARDS_BIN, else "cards"). */
   bin?: string;
   exec: (cmd: string, args: string[], cwd: string) => Promise<{ stdout: string; stderr: string; code: number }>;
+  markdown?: MarkdownSyncOptions;
 }
 
 export interface ExportResult {
@@ -29,9 +41,28 @@ async function gitRoot(exec: SyncDeps["exec"], cwd: string): Promise<string | nu
   return res.code === 0 ? res.stdout.trim() : null;
 }
 
+/** Parse card records from a state-only snapshot (top-level "type":"card"
+ * lines only — card_created/card_deleted EVENT lines also contain the
+ * substring and must be excluded). */
+export function parseSnapshotCards(jsonl: string): Card[] {
+  const cards: Card[] = [];
+  for (const line of jsonl.split("\n")) {
+    const t = line.trim();
+    if (t === "") continue;
+    let obj: { type?: string; data?: Card };
+    try {
+      obj = JSON.parse(t) as { type?: string; data?: Card };
+    } catch {
+      continue;
+    }
+    if (obj.type === "card" && obj.data) cards.push(obj.data);
+  }
+  return cards;
+}
+
 /** Count card records in a state-only export. */
 export function countCards(jsonl: string): number {
-  return jsonl.split("\n").filter((l) => l.includes('"type":"card"')).length;
+  return parseSnapshotCards(jsonl).length;
 }
 
 /**
@@ -66,16 +97,58 @@ export async function exportBoard(deps: SyncDeps): Promise<ExportResult> {
   }
 
   const cards = existsSync(outFile) ? countCards(readFileSync(outFile, "utf8")) : 0;
-  const rel = path.relative(root, outFile);
-  await deps.exec("git", ["add", rel], root);
-  const diff = await deps.exec("git", ["diff", "--cached", "--quiet", "--", rel], root);
+  const relFiles = [path.relative(root, outFile)];
+
+  // Markdown companion artifact (default on; disabled or overridden via config).
+  const mdOpts = deps.markdown ?? {};
+  if (mdOpts.enabled !== false) {
+    const mdFile = path.join(wsReal, mdOpts.file ?? "backlog.md");
+    if (mdOpts.command) {
+      const res = await deps.exec("bash", ["-c", `${mdOpts.command} "$1" "$2"`, "--", wsReal, mdFile], root);
+      if (res.code !== 0) {
+        return { changed: false, committed: false, cards, via, message: `markdown command failed: ${res.stderr.trim()}` };
+      }
+    } else {
+      writeFileSync(mdFile, renderMarkdownFromFiles(wsReal, outFile));
+    }
+    relFiles.push(path.relative(root, mdFile));
+  }
+
+  await deps.exec("git", ["add", ...relFiles], root);
+  const diff = await deps.exec("git", ["diff", "--cached", "--quiet", "--", ...relFiles], root);
   if (diff.code === 0) {
     return { changed: false, committed: false, cards, via, message: `board unchanged (${cards} cards)` };
   }
   const msg = `cards: board sync (${cards} cards)`;
-  const commit = await deps.exec("git", ["commit", "-m", msg, "--", rel], root);
+  const commit = await deps.exec("git", ["commit", "-m", msg, "--", ...relFiles], root);
   if (commit.code !== 0) {
     return { changed: true, committed: false, cards, via, message: `commit failed: ${commit.stderr.trim()}` };
   }
   return { changed: true, committed: true, cards, via, message: `${msg} — committed` };
+}
+
+/** Render the markdown companion from the workspace files + the exported
+ * snapshot (no server needed — the export IS the input). */
+export function renderMarkdownFromFiles(wsDir: string, jsonlPath: string): string {
+  const wsDef = JSON.parse(readFileSync(path.join(wsDir, "definitions", "workspace.json"), "utf8")) as {
+    id?: string;
+    name?: string;
+  };
+  const boardsDir = path.join(wsDir, "definitions", "boards");
+  const boards: MarkdownBoardDef[] = existsSync(boardsDir)
+    ? readdirSync(boardsDir)
+        .filter((f) => f.endsWith(".json"))
+        .sort()
+        .map((f) => {
+          const b = JSON.parse(readFileSync(path.join(boardsDir, f), "utf8")) as MarkdownBoardDef;
+          return { id: b.id, name: b.name, columns: b.columns ?? [] };
+        })
+    : [];
+  const cards: Card[] = parseSnapshotCards(readFileSync(jsonlPath, "utf8"));
+  return renderBoardMarkdown({
+    workspaceName: wsDef.name ?? wsDef.id ?? "workspace",
+    workspaceId: wsDef.id ?? "unknown",
+    boards,
+    cards,
+  });
 }

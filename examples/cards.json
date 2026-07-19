@@ -6,5 +6,8 @@
   "work": {
     "batchLimit": 3,
     "autoDone": false
+  },
+  "sync": {
+    "markdown": true
   }
 }

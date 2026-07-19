@@ -412,7 +412,7 @@ export async function openBoard(
     } else if (action.kind === "export") {
       try {
         const { runExport } = await import("./sync-register.ts");
-        const res = await runExport(session);
+        const res = await runExport(session, cfg);
         ctx.ui.notify(`cards: ${res.message}`, res.committed ? "info" : "warning");
       } catch (err) {
         ctx.ui.notify(`cards: export failed (${(err as Error).message})`, "error");

@@ -31,7 +31,7 @@ function shimScript(out: string): string {
     `#!/bin/bash
 while [ $# -gt 0 ]; do
   if [ "$1" = "--out" ]; then printf '%s\\n' '{"type":"export"}' > "$2"
-    printf '%s\\n' '{"type":"card"}' '{"type":"card"}' >> "$2"
+    printf '%s\\n' '{"data":{"id":"card_a"},"type":"card"}' '{"data":{"id":"card_b"},"type":"card"}' >> "$2"
   fi
   shift
 done
@@ -42,8 +42,16 @@ done
   return bin;
 }
 
-test("countCards counts card records", () => {
-  const jsonl = '{"type":"export"}\n{"type":"user"}\n{"type":"card"}\n{"type":"card"}\n{"type":"event"}\n';
+test("countCards counts card records (and skips event lines)", () => {
+  const jsonl = [
+    '{"type":"export"}',
+    '{"type":"user"}',
+    '{"data":{"id":"card_1"},"type":"card"}',
+    '{"data":{"id":9,"type":"card_deleted"},"type":"event"}',
+    '{"data":{"id":"card_2"},"type":"card"}',
+    '{"data":{"id":10,"type":"card_created","card":{"id":"card_9"}},"type":"event"}',
+    "",
+  ].join("\n");
   assert.equal(countCards(jsonl), 2);
 });
 
@@ -75,7 +83,7 @@ test("exportBoard: prefers scripts/board.sh when the repo provides it", async ()
     const marker = path.join(root, "board-sh-ran");
     writeFileSync(
       path.join(root, "scripts", "board.sh"),
-      `#!/bin/bash\ntouch ${marker}\nprintf '%s\\n' '{"type":"export"}' '{"type":"card"}' > "${path.join(ws, "backlog.jsonl")}"\n`,
+      `#!/bin/bash\ntouch ${marker}\nprintf '%s\\n' '{"type":"export"}' '{"data":{"id":"card_a"},"type":"card"}' > "${path.join(ws, "backlog.jsonl")}"\n`,
     );
     execFileSync("chmod", ["+x", path.join(root, "scripts", "board.sh")]);
     const res = await exportBoard({ workspaceDir: ws, exec: defaultExec });
