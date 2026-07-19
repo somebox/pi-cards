@@ -72,18 +72,15 @@ function firstLine(s: unknown): string {
   return (s.trim().split("\n").find((l) => l.trim() !== "") ?? "").trim();
 }
 
-/** One summary table row for a card. */
+/** One summary table row for a card: **id**<br>type · owner | title · #tags ⛔ | summary. */
 export function markdownCardRow(card: Card, blockerShorts: string[]): string {
   const blocked = blockerShorts.length > 0 ? ` ⛔${blockerShorts.map((s) => `#${s}`).join(" ")}` : "";
-  const tags = (card.tags ?? []).length > 0 ? (card.tags ?? []).map((t) => `#${t}`).join(" ") : "·";
-  return [
-    `**${cardShort(card.id)}**`,
-    card.type_id,
-    cell(`${card.title}${blocked}`, TITLE_WIDTH + blocked.length),
-    card.owner && card.owner !== "" ? cell(card.owner, 16) : "·",
-    cell(tags, 24),
-    cell(firstLine(card.fields?.description), SUMMARY_WIDTH),
-  ].join(" | ");
+  const owner = card.owner && card.owner !== "" ? ` · ${cell(card.owner, 16)}` : "";
+  const tags = (card.tags ?? []).length > 0 ? ` · ${(card.tags ?? []).map((t) => `#${t}`).join(" ")}` : "";
+  const cardCell = `**${cardShort(card.id)}**<br>${card.type_id}${owner}`;
+  const titleCell = cell(`${card.title}${blocked}${tags}`, TITLE_WIDTH + blocked.length + tags.length);
+  const summaryCell = cell(firstLine(card.fields?.description), SUMMARY_WIDTH);
+  return [cardCell, titleCell, summaryCell].join(" | ");
 }
 
 /**
@@ -110,8 +107,8 @@ export function renderBoardMarkdown(opts: RenderMarkdownOptions): string {
       const inCol = boardCards.filter((c) => c.status === col).sort(byOldest);
       if (inCol.length === 0) continue;
       lines.push("", `### ${col.replace(/_/g, " ")} (${inCol.length})`, "");
-      lines.push("| Card | Type | Title | Owner | Tags | Summary |");
-      lines.push("|---|---|---|---|---|---|");
+      lines.push("| Card | Title | Summary |");
+      lines.push("|---|---|---|");
       for (const card of inCol) {
         const blockers = ((card.links ?? []) as Array<{ type_id?: string; target?: string }>)
           .filter((l) => l.type_id && BLOCKING_LINKS.has(l.type_id) && l.target)

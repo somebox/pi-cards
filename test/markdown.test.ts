@@ -51,12 +51,12 @@ test("renderBoardMarkdown: table sections, oldest-first, blocked marker, summary
   assert.match(md, /### todo \(2\)/);
   assert.match(md, /### in progress \(1\)/);
   assert.match(md, /### done \(1\)/);
-  assert.match(md, /\| Card \| Type \| Title \| Owner \| Tags \| Summary \|/);
+  assert.match(md, /\| Card \| Title \| Summary \|/);
   // oldest first within todo
   const iOlder = md.indexOf("older");
   const iBlocked = md.indexOf("blocked card");
   assert.ok(iOlder !== -1 && iBlocked !== -1 && iOlder < iBlocked, "oldest-first ordering");
-  assert.match(md, /\| \*\*cccccccc\*\* \| programming-task \| blocked card ⛔#bbbbbbbb \| pi \| #feature \| First real line\. \|/);
+  assert.match(md, /\| \*\*cccccccc\*\*<br>programming-task · pi \| blocked card ⛔#bbbbbbbb · #feature \| First real line\. \|/);
   assert.ok(!md.includes("Second line."), "first line only");
   // determinism
   const md2 = renderBoardMarkdown({ workspaceName: "Demo", workspaceId: "demo", boards: BOARDS, cards: [blocked, blocker, older, doneCard] });
@@ -78,7 +78,7 @@ test("truncation: an 878-char single-line description becomes a ≤101-char summ
   const md = renderBoardMarkdown({ workspaceName: "D", workspaceId: "d", boards: BOARDS, cards: [c] });
   assert.ok(!md.includes("keeps going well past"), "tail of the long description is cut");
   const row = md.split("\n").find((l) => l.includes("aaaaaaaa")) ?? "";
-  const summaryCell = row.split(" | ")[5]?.replace(/\|$/, "").trim() ?? "";
+  const summaryCell = row.split(" | ")[2]?.replace(/\|$/, "").trim() ?? "";
   assert.ok(summaryCell.length <= 101, `summary ≤ 101 chars, got ${summaryCell.length}`);
   assert.match(summaryCell, /…$/);
 });
@@ -97,7 +97,7 @@ test("truncateWords: word-boundary cut, no cut when short, pipes escaped in rows
 
 test("markdownCardRow without description shows an empty summary cell", () => {
   const row = markdownCardRow(card({ title: "plain" }), []);
-  assert.equal(row, "**aaaaaaaa** | programming-task | plain | · | · | ");
+  assert.equal(row, "**aaaaaaaa**<br>programming-task | plain | ");
 });
 
 // ---------- exportBoard markdown integration ----------
@@ -164,7 +164,7 @@ done
     const md = readFileSync(mdPath, "utf8");
     assert.match(md, /# MD Fixture — board overview/);
     assert.match(md, /### todo \(2\)/);
-    assert.match(md, /11111111\*\* \| programming-task \| first/);
+    assert.match(md, /11111111\*\*<br>programming-task \| first/);
     const committed = execFileSync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: root, encoding: "utf8" });
     assert.match(committed, /backlog\.jsonl/);
     assert.match(committed, /backlog\.md/);
