@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Interactive board TUI polish**: fixed washed-out colors caused by
+  `truncateToWidth` injecting `\x1b[0m` into fields styled afterward; rows now
+  show short ids; selected title is accented; footer/help list status /
+  comment / edit / claim keys; `esc` quits (clears filter first); `ctrl+c`
+  quits; status picker accepts `1-9`; card actions work from detail view;
+  Kitty CSI-u printable input works in filter/owner prompts.
+
 ## 0.2.1 — 2026-07-19
 
 - **Markdown artifact is now a summary, not a board copy**: one table per

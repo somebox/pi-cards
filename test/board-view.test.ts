@@ -4,7 +4,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Card } from "../src/client.ts";
 import { BoardModel } from "../src/board-model.ts";
-import { ago, padEnd, plainPalette, renderCardRow, renderTabs, visibleWidth, type Palette } from "../src/board-view.ts";
+import {
+  ago,
+  padEnd,
+  plainPalette,
+  renderCardRow,
+  renderFooter,
+  renderHelp,
+  renderTabs,
+  truncPlain,
+  visibleWidth,
+  type Palette,
+} from "../src/board-view.ts";
 
 /** Loud fake palette: wraps every style in ANSI-looking markers. */
 const loud: Palette = {
@@ -58,12 +69,35 @@ test("card rows align: selected/unselected/styled all share visible width", () =
 
 test("card row: self-owner green, empty owner dim dot, chips show counts", () => {
   const cols = ["todo", "done"];
-  const mine = renderCardRow(card({ owner: "pi", links: [{}], comments: [{}, {}] }), false, 80, cols, "pi", loud);
+  const mine = renderCardRow(card({ owner: "pi", links: [{}], comments: [{}, {}] }), false, 100, cols, "pi", loud);
   assert.match(mine, /\x1b\[32m/); // green owner
   assert.match(mine, /↪1/);
   assert.match(mine, /▾2/);
-  const empty = renderCardRow(card(), false, 80, cols, "pi", loud);
+  assert.match(mine, /0391870a/); // short id column
+  const empty = renderCardRow(card(), false, 100, cols, "pi", loud);
   assert.match(empty, /·/);
+});
+
+test("truncPlain: no ANSI reset injected (unlike pi-tui truncateToWidth)", () => {
+  const t = truncPlain("programming-task", 12);
+  assert.equal(t, "programming…");
+  assert.ok(!t.includes("\x1b"), "plain truncate must not inject SGR resets");
+  // Styling after truncate must keep a single continuous color span.
+  const styled = loud.dim(t);
+  assert.equal(styled.indexOf("\x1b[0m"), styled.lastIndexOf("\x1b[0m"), "only the palette closer should reset");
+});
+
+test("footer advertises status/comment/edit; help no longer says later card", () => {
+  const m = new BoardModel();
+  const foot = renderFooter(m, plainPalette).join("\n");
+  assert.match(foot, /s status/);
+  assert.match(foot, /c comment/);
+  assert.match(foot, /e edit/);
+  assert.match(foot, /esc quit/);
+  const help = renderHelp(plainPalette).join("\n");
+  assert.match(help, /add comment/);
+  assert.match(help, /edit description/);
+  assert.ok(!help.includes("later card"));
 });
 
 test("ago: now/m/h/d thresholds", () => {

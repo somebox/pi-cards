@@ -3,7 +3,7 @@
 // rpc/print/json. Actions needing a dialog (comment/new/edit) close the
 // component and are re-opened by openBoard's action loop.
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
+import { decodeKittyPrintable, matchesKey } from "@earendil-works/pi-tui";
 import type { CardsClient } from "./client.ts";
 import { cardDetailStyled } from "./board-detail.ts";
 import { BoardModel, defaultMatch, visibleLanes, type Lane } from "./board-model.ts";
@@ -212,6 +212,43 @@ export class CardsBoardComponent {
     }
   }
 
+  /** Shared card actions available from browse and detail. Returns true if handled. */
+  private handleCardAction(data: string): boolean {
+    const m = this.model;
+    if (data === "s") {
+      void this.statusMove();
+      return true;
+    }
+    if (data === "o") {
+      m.startInput("owner");
+      return true;
+    }
+    if (data === "m") {
+      void this.claimOrRelease();
+      return true;
+    }
+    if (data === "c") {
+      const card = m.selectedCard();
+      if (card) this.deps.done({ kind: "comment", cardId: card.id });
+      return true;
+    }
+    if (data === "e") {
+      const card = m.selectedCard();
+      if (card) this.deps.done({ kind: "edit-description", cardId: card.id });
+      return true;
+    }
+    if (data === "w") {
+      const card = m.selectedCard();
+      if (card) this.deps.done({ kind: "work", cardId: card.id });
+      return true;
+    }
+    return false;
+  }
+
+  private quit(): void {
+    this.deps.done(null);
+  }
+
   // ---------- Component contract ----------
 
   handleInput(data: string): void {
@@ -227,8 +264,9 @@ export class CardsBoardComponent {
         m.closeOverlay();
       } else if (matchesKey(data, "backspace")) {
         m.inputBackspace();
-      } else if (data.length === 1 && data >= " ") {
-        m.inputChar(data);
+      } else {
+        const ch = decodeKittyPrintable(data) ?? (data.length === 1 && data >= " " ? data : undefined);
+        if (ch) m.inputChar(ch);
       }
       this.invalidate();
       return;
@@ -239,6 +277,13 @@ export class CardsBoardComponent {
       else if (matchesKey(data, "escape")) m.closeOverlay();
       else if (data === "j" || matchesKey(data, "down")) m.down();
       else if (data === "k" || matchesKey(data, "up")) m.up();
+      else if (data.length === 1 && data >= "1" && data <= "9") {
+        const idx = Number(data) - 1;
+        if (idx < m.pickOptions.length) {
+          m.pickIdx = idx;
+          void this.confirmStatusMove();
+        }
+      }
       this.invalidate();
       return;
     }
@@ -250,19 +295,29 @@ export class CardsBoardComponent {
     }
 
     if (m.mode === "detail") {
-      if (matchesKey(data, "escape") || data === "q") m.closeOverlay();
+      if (matchesKey(data, "escape")) m.closeOverlay();
+      else if (data === "q") m.closeOverlay();
       else if (data === "j" || matchesKey(data, "down")) m.down();
       else if (data === "k" || matchesKey(data, "up")) m.up();
+      else if (this.handleCardAction(data)) {
+        /* status/comment/edit/claim/work */
+      }
       this.invalidate();
       return;
     }
 
     // browse
-    if (data === "q") {
-      this.deps.done(null);
+    if (data === "q" || matchesKey(data, "ctrl+c")) {
+      this.quit();
       return;
     }
-    if (data === "h" || matchesKey(data, "left")) m.left();
+    if (matchesKey(data, "escape")) {
+      if (m.filter !== "") m.clearFilter();
+      else {
+        this.quit();
+        return;
+      }
+    } else if (data === "h" || matchesKey(data, "left")) m.left();
     else if (data === "l" || matchesKey(data, "right")) m.right();
     else if (data === "j" || matchesKey(data, "down")) m.down();
     else if (data === "k" || matchesKey(data, "up")) m.up();
@@ -271,31 +326,16 @@ export class CardsBoardComponent {
       if (card) m.openDetail(cardDetailStyled(card, this.lastWidth, this.deps.session.actor, this.p));
     } else if (data === "/") {
       m.startInput("filter");
-    } else if (matchesKey(data, "escape") && m.filter !== "") {
-      m.clearFilter();
     } else if (data === "r") {
       void this.reload();
-    } else if (data === "s") {
-      void this.statusMove();
-    } else if (data === "o") {
-      m.startInput("owner");
-    } else if (data === "m") {
-      void this.claimOrRelease();
-    } else if (data === "c") {
-      const card = m.selectedCard();
-      if (card) this.deps.done({ kind: "comment", cardId: card.id });
     } else if (data === "n") {
       this.deps.done({ kind: "new" });
-    } else if (data === "e") {
-      const card = m.selectedCard();
-      if (card) this.deps.done({ kind: "edit-description", cardId: card.id });
-    } else if (data === "w") {
-      const card = m.selectedCard();
-      if (card) this.deps.done({ kind: "work", cardId: card.id });
     } else if (data === "g") {
       this.deps.done({ kind: "export" });
     } else if (data === "?") {
       m.mode = "help";
+    } else {
+      this.handleCardAction(data);
     }
     this.invalidate();
   }
@@ -304,22 +344,28 @@ export class CardsBoardComponent {
     const m = this.model;
     this.lastWidth = width;
     if (this.loading) return ["", this.p.dim("  loading board…")];
-    if (m.mode === "help") return renderHelp(this.p);
+    if (m.mode === "help") return [...renderHelp(this.p), ...renderFooter(m, this.p)];
     if (m.mode === "detail") return [...renderDetail(m, width, this.p), ...renderFooter(m, this.p)];
     if (m.mode === "pick-status") {
       const card = m.selectedCard();
-      return renderPicker(m, `move ${card ? shortId(card.id) : ""} from ${card?.status ?? "?"} →`, this.p);
+      return [
+        ...renderPicker(m, `move #${card ? shortId(card.id) : ""}  ${card?.status ?? "?"} →`, this.p),
+        ...renderFooter(m, this.p),
+      ];
     }
     const lanes = visibleLanes(m, defaultMatch);
     const activeLane = lanes[Math.min(m.laneIdx, lanes.length - 1)] ?? { id: "?", cards: [] };
+    const backend =
+      this.deps.session.mode === "http"
+        ? (this.deps.session.url ?? "http")
+        : `cli · ${this.deps.session.workspaceDir}`;
     const lines = [
+      this.p.accent(this.p.bold(` ${this.deps.boardName}`)) + this.p.dim(`  ${backend}`),
       renderTabs(m, this.p, width),
       renderLaneLine(m, activeLane, this.p),
       ...renderList(m, activeLane, this.columns, this.deps.session.actor, width, this.p),
     ];
     if (m.mode === "input") lines.push(renderInput(m, this.p));
-    const backend = this.deps.session.mode === "http" ? (this.deps.session.url ?? "http") : `cli · ${this.deps.session.workspaceDir}`;
-    lines.push(this.p.dim(`${this.deps.boardName} · ${backend}`));
     lines.push(...renderFooter(m, this.p));
     return lines;
   }

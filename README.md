@@ -23,9 +23,10 @@ pi install ~/src/pi-cards
 ## What you get
 
 - **`/cards`** — interactive board (TUI mode: lanes as tabs, full-width card
-  list, `h/l/j/k` nav, `enter` detail, `/` filter, `s` status move through
-  declared transitions, `o` owner, `m` claim/release, `c` comment, `n` new
-  card, `e` edit description, `w` work a card, `g` export to git, `?` help).
+  list with short ids, `h/l/j/k` nav, `enter` detail, `/` filter, `s` status
+  move through declared transitions (`1-9` in the picker), `o` owner,
+  `m` claim/release, `c` comment, `n` new card, `e` edit description,
+  `w` work a card, `g` export to git, `?` help, `esc`/`q` quit).
   In rpc/print/json modes, the same command prints a text board.
 - **`/cards show|search|use|board|connect|work|export`** — card detail, FTS
   search, context injection, board switching, backend status/re-resolve,
