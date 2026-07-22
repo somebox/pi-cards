@@ -30,7 +30,8 @@ pi install ~/src/pi-cards
   In rpc/print/json modes, the same command prints a text board.
 - **`/cards show|search|use|board|connect|work|export`** — card detail, FTS
   search, context injection, board switching, backend status/re-resolve,
-  subagent execution, git persistence.
+  subagent execution, git persistence. **`/work`** is a short alias for
+  `/cards work`.
 - **Tools for the agent**: `cards_list`, `cards_get`, `cards_search`,
   `cards_create`, `cards_update`, `cards_comment`, `cards_append_entry`,
   `cards_claim`, `cards_release`, `cards_take_next`, `cards_work`, plus typed
@@ -71,6 +72,7 @@ See `examples/cards.json`.
 | `sync.markdownCommand` | — | Override generator: `<cmd> <workspace> <out>` runs instead; its output is committed |
 | `work.batchLimit` | `3` | Max cards per `/cards work --todo` run |
 | `work.autoDone` | `false` | Allow `review→done` when the card has an Acceptance section |
+| `work.timeoutMs` | `1200000` (20m) | Kill a stuck subagent after N ms (`0` = no timeout) |
 
 ## Write honesty
 
@@ -88,9 +90,29 @@ same key) before surfacing the structured error verbatim (including
 - **Subagent = `pi --mode json -p --no-session` subprocess**, isolated
   behind one `spawnSubagent()` function (spec open question #3). The child
   inherits this extension's tools (globally installed, or via `-e` in dev).
+  Default timeout is 20 minutes (`work.timeoutMs`); progress streams to the
+  footer status bar (and throttled toasts) so a long run never looks frozen.
 - **Card bookkeeping is the orchestrator's job.** Subagent prompts forbid
   card mutations; claim/worklog/comment/transition happen only in the
   close-out path, with real git hashes and UTC timestamps.
+
+## `/cards work` cheatsheet
+
+```text
+/cards work <id> [--force] [--keep]          # one card
+/cards work --todo [--limit N] [--status S]  # drain a lane (confirm in TUI)
+/work --todo                                 # alias
+/cards work --todo --yes                     # required outside the TUI
+```
+
+Feedback contract:
+
+- **Cancel** the confirm dialog → explicit `work --todo cancelled` (not silence).
+- **Empty lane** → warning naming the board/status and pointing at `/cards`.
+- **In flight** → footer status like `spawning subagent for a1b2c3d4 "Title"…`,
+  then `working … N events, 12s`.
+- **Done / failed** → transcript summary plus a toast; footer restores to the
+  idle `cards · …` line. Failures keep the structured `code: message` form.
 
 ## Dogfood transcript (verified 2026-07-18)
 

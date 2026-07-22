@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   CardsClient,
+  CardsError,
   type Card,
   type CardFilter,
   type CreateCardInput,
@@ -12,6 +13,7 @@ import {
   type WorkspaceInfo,
 } from "../src/client.ts";
 import { withDefaults } from "../src/config.ts";
+import { formatError } from "../src/format.ts";
 import { SessionState } from "../src/session.ts";
 import type { SubagentOptions, SubagentResult } from "../src/subagent.ts";
 import {
@@ -23,6 +25,7 @@ import {
   runCard,
   type WorkDeps,
 } from "../src/work.ts";
+import { formatBatchSummary, runResultLine } from "../src/work-register.ts";
 
 const TRANSITIONS = { backlog: ["todo"], todo: ["in_progress"], in_progress: ["review"], review: ["done", "in_progress"], done: [] };
 const COLUMNS = ["backlog", "todo", "in_progress", "review", "done"];
@@ -227,6 +230,88 @@ test("runBatch: empty lane after re-issue stops cleanly", async () => {
   client.takeNextQueue = [null, null];
   const { ran, stoppedReason } = await runBatch(deps(client, SUCCESS), { status: "todo", limit: 3 });
   assert.equal(ran.length, 0);
-  assert.match(stoppedReason, /lane todo empty/);
+  assert.match(stoppedReason, /lane "todo" is empty/);
   assert.equal(client.log.filter((l) => l === "takeNext").length, 2, "re-issued exactly once");
+});
+
+test("runBatch: empty-after-some keeps the after-N wording", async () => {
+  const c1 = card({ id: "card_11111111111111111111111111111111", title: "one" });
+  const client = new FakeClient(c1);
+  client.takeNextQueue = [c1, null, null];
+  const { ran, stoppedReason } = await runBatch(deps(client, SUCCESS), { status: "todo", limit: 3 });
+  assert.equal(ran.length, 1);
+  assert.match(stoppedReason, /empty after 1 card/);
+});
+
+test("runCard: backend throw becomes RunResult error (no throw)", async () => {
+  const client = new FakeClient(card());
+  client.getCard = async () => {
+    throw new Error("ECONNREFUSED 127.0.0.1:8787");
+  };
+  const r = await runCard(deps(client, SUCCESS), "card_0391870affcb460a8d252e928b635024");
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /ECONNREFUSED/);
+});
+
+test("runCard: progress callbacks fire at claim and spawn", async () => {
+  const client = new FakeClient(card());
+  const msgs: string[] = [];
+  const d = deps(client, SUCCESS);
+  d.onUpdate = (m) => msgs.push(m);
+  await runCard(d, client.state.id);
+  assert.ok(msgs.some((m) => /claiming|loading/.test(m)), `got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => /spawning subagent|working/.test(m)), `got: ${msgs.join(" | ")}`);
+});
+
+// ---- work-register presentation helpers ----
+
+test("runResultLine includes title + stage on failure", () => {
+  const line = runResultLine({
+    ok: false,
+    stage: "preflight",
+    cardId: "card_0391870affcb460a8d252e928b635024",
+    title: "Do the thing",
+    workLogAppended: false,
+    commentPosted: false,
+    released: false,
+    error: "owned by foz (use force to take over)",
+  });
+  assert.match(line, /✗/);
+  assert.match(line, /0391870a/);
+  assert.match(line, /Do the thing/);
+  assert.match(line, /@preflight/);
+  assert.match(line, /owned by foz/);
+});
+
+test("formatBatchSummary headers counts and always ends with stop reason", () => {
+  const text = formatBatchSummary(
+    [
+      {
+        ok: true,
+        stage: "done",
+        cardId: "card_11111111111111111111111111111111",
+        title: "one",
+        transition: "review",
+        workLogAppended: true,
+        commentPosted: true,
+        released: false,
+      },
+    ],
+    'lane "todo" empty after 1 card(s)',
+  );
+  assert.match(text, /batch: 1 ok, 0 failed/);
+  assert.match(text, /lane "todo" empty/);
+});
+
+test("formatError keeps CardsError structure for recovery", () => {
+  const err = new CardsError("validation_failed", "bad status", {
+    field: "status",
+    validOptions: ["todo", "done"],
+  });
+  assert.equal(
+    formatError(err),
+    'validation_failed: bad status (field: status) [valid: ["todo","done"]]',
+  );
+  assert.equal(formatError(new Error("boom")), "boom");
+  assert.equal(formatError("raw"), "raw");
 });

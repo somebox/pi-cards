@@ -5,7 +5,8 @@
   "worklogOnTurn": false,
   "work": {
     "batchLimit": 3,
-    "autoDone": false
+    "autoDone": false,
+    "timeoutMs": 1200000
   },
   "sync": {
     "markdown": true

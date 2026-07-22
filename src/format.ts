@@ -1,7 +1,23 @@
 // Shared compact formatting for cards — used by tools, the /cards command,
 // and unit tests.
-import type { Card } from "./client.ts";
+import { CardsError, type Card } from "./client.ts";
 import { shortId } from "./session.ts";
+
+/**
+ * Expand a thrown/returned failure into a recovery-oriented one-liner.
+ * CardsError keeps code + field + valid_options (philosophy §9);
+ * plain Errors keep their message; unknowns stringify.
+ */
+export function formatError(err: unknown): string {
+  if (err instanceof CardsError) {
+    const field = err.field ? ` (field: ${err.field})` : "";
+    const opts =
+      err.validOptions !== undefined ? ` [valid: ${JSON.stringify(err.validOptions)}]` : "";
+    return `${err.code}: ${err.message}${field}${opts}`;
+  }
+  if (err instanceof Error) return err.message || err.name;
+  return String(err);
+}
 
 /** One compact row: `<short8> [status] (owner|-) title #tag1 #tag2` */
 export function compactRow(card: Card): string {

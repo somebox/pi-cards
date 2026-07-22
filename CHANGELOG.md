@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`/cards work` feedback**: progress on every stage (list → confirm →
+  claim → spawn → close-out) via footer status + throttled toasts; cancel
+  and empty-lane paths speak instead of going silent; batch summary always
+  includes counts + stop reason; backend throws become `RunResult.error`
+  instead of leaking uncaught. Default subagent timeout 20m
+  (`work.timeoutMs`). New `/work` alias for `/cards work`.
 - **Interactive board TUI polish**: fixed washed-out colors caused by
   `truncateToWidth` injecting `\x1b[0m` into fields styled afterward; rows now
   show short ids; selected title is accented; footer/help list status /

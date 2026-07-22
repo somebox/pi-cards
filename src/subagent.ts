@@ -97,9 +97,11 @@ export async function spawnSubagent(opts: SubagentOptions): Promise<SubagentResu
       resolve(result);
     };
 
+    let timedOut = false;
     const timer =
       opts.timeoutMs && opts.timeoutMs > 0
         ? setTimeout(() => {
+            timedOut = true;
             killedByUs = true;
             child.kill("SIGTERM");
             setTimeout(() => child.kill("SIGKILL"), 5000).unref();
@@ -129,14 +131,27 @@ export async function spawnSubagent(opts: SubagentOptions): Promise<SubagentResu
       stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4000);
     });
     child.on("error", (err) => {
-      finish({ text: lastText ?? "", exitCode: null, aborted: killedByUs, error: err.message });
+      const hint =
+        /ENOENT/i.test(err.message)
+          ? `${err.message} — is pi on PATH / was the parent started as a normal pi process?`
+          : err.message;
+      finish({ text: lastText ?? "", exitCode: null, aborted: killedByUs, error: hint });
     });
     child.on("close", (code) => {
+      let error: string | undefined;
+      if (timedOut) {
+        const mins = opts.timeoutMs ? Math.round(opts.timeoutMs / 60000) : "?";
+        error = `subagent timed out after ${mins}m (work.timeoutMs) — raise work.timeoutMs in .pi/cards.json or work a single card`;
+      } else if (killedByUs) {
+        error = stderrTail.trim() || "subagent aborted";
+      } else if (code !== 0) {
+        error = stderrTail.trim() || `pi exited ${code}`;
+      }
       finish({
         text: lastText ?? "",
         exitCode: code,
         aborted: killedByUs,
-        error: code !== 0 ? (stderrTail.trim() || `pi exited ${code}`) : undefined,
+        error,
       });
     });
   });

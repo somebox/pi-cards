@@ -10,18 +10,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { CardsError } from "./client.ts";
-import { cardDetail, cardRows } from "./format.ts";
+import { cardDetail, cardRows, formatError } from "./format.ts";
 import { requireClient, type SessionState } from "./session.ts";
 
-/** Rethrow a CardsError with its structured content visible to the LLM. */
+/** Rethrow any failure with structured content visible to the LLM. */
 export function asToolError(err: unknown): never {
-  if (err instanceof CardsError) {
-    const opts = err.validOptions !== undefined ? ` [valid: ${JSON.stringify(err.validOptions)}]` : "";
-    const field = err.field ? ` (field: ${err.field})` : "";
-    throw new Error(`${err.code}: ${err.message}${field}${opts}`);
-  }
-  throw err;
+  throw new Error(formatError(err));
 }
 
 /** Truncate tool output to pi's limits, noting truncation. */

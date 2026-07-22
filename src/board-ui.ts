@@ -442,17 +442,23 @@ export async function openBoard(
     } else if (action.kind === "work") {
       const ok = await ctx.ui.confirm(
         `work ${shortId(action.cardId)}`,
-        "Claim this card and run a subagent on it?",
+        "Claim this card and run a subagent on it?\n\nProgress appears in the footer status. This can take minutes.",
       );
-      if (ok) {
+      if (!ok) {
+        ctx.ui.notify("work cancelled", "info");
+      } else {
+        const { runWorkById, runResultLine, idleStatus } = await import("./work-register.ts");
+        const { formatError } = await import("./format.ts");
         try {
-          const { runWorkById, runResultLine } = await import("./work-register.ts");
+          ctx.ui.setStatus("cards", `starting work on ${shortId(action.cardId)}…`);
           const r = await runWorkById(session, cfg, ctx.cwd, action.cardId, {}, (msg) =>
             ctx.ui.setStatus("cards", msg),
           );
           ctx.ui.notify(runResultLine(r), r.ok ? "info" : "error");
         } catch (err) {
-          ctx.ui.notify(`work failed: ${(err as Error).message}`, "error");
+          ctx.ui.notify(`work failed: ${formatError(err)}`, "error");
+        } finally {
+          ctx.ui.setStatus("cards", idleStatus(session));
         }
       }
     } else if (action.kind === "export") {

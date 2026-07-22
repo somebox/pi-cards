@@ -12,7 +12,12 @@ export interface CardsConfig {
   board?: string;
   autoExport?: "off" | "shutdown" | "idle";
   worklogOnTurn?: boolean;
-  work?: { batchLimit?: number; autoDone?: boolean };
+  work?: {
+    batchLimit?: number;
+    autoDone?: boolean;
+    /** Kill a stuck subagent after N ms (0 = no timeout). Default 20 min. */
+    timeoutMs?: number;
+  };
   sync?: { markdown?: boolean; markdownFile?: string; markdownCommand?: string };
 }
 
@@ -55,6 +60,7 @@ export function withDefaults(cfg: CardsConfig): CardsConfig {
     work: {
       batchLimit: cfg.work?.batchLimit ?? 3,
       autoDone: cfg.work?.autoDone ?? false,
+      timeoutMs: cfg.work?.timeoutMs ?? 20 * 60 * 1000,
     },
     sync: {
       markdown: cfg.sync?.markdown ?? true,

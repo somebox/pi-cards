@@ -10,6 +10,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { CardsConfig } from "./config.ts";
 import { loadConfig } from "./config.ts";
+import { formatError } from "./format.ts";
 import { requireClient, type SessionState } from "./session.ts";
 import {
   boardIntrospection,
@@ -29,6 +30,7 @@ export async function runWorkById(
   notify?: (msg: string) => void,
 ): Promise<RunResult> {
   const client = requireClient(session);
+  notify?.(`introspecting board for work…`);
   const introspection = await boardIntrospection(client, session, cfg);
   const deps = workDeps(session, client, cfg, cwd, introspection, notify);
   return runCard(deps, id, opts);
@@ -43,16 +45,36 @@ export async function runWorkBatch(
   notify?: (msg: string) => void,
 ): Promise<{ ran: RunResult[]; stoppedReason: string }> {
   const client = requireClient(session);
+  notify?.(`introspecting board for batch work…`);
   const introspection = await boardIntrospection(client, session, cfg);
+  if ((introspection.columns ?? []).length === 0) {
+    const board = session.board ?? cfg.board ?? "(unset)";
+    return {
+      ran: [],
+      stoppedReason: `no columns found for board "${board}" — check /cards board and workspace definitions`,
+    };
+  }
   const deps = workDeps(session, client, cfg, cwd, introspection, notify);
   return runBatch(deps, opts);
 }
 
+/** Idle footer status for the cards extension. */
+export function idleStatus(session: SessionState): string {
+  return session.mode === "http"
+    ? `cards · ${session.url}`
+    : session.mode === "cli"
+      ? `cards · cli · ${session.workspaceDir}`
+      : "cards · not connected";
+}
+
 /** Human-readable one-liner for a finished run. */
 export function runResultLine(r: RunResult): string {
+  const id = r.cardId.startsWith("card_") ? r.cardId.slice(5, 13) : r.cardId.slice(0, 8);
+  const title = r.title ? ` "${r.title}"` : "";
   const bits = [
     r.ok ? "✓" : "✗",
-    r.cardId.slice(5, 13),
+    `${id}${title}`,
+    r.stage !== "done" && !r.ok ? `@${r.stage}` : "",
     r.transition ? `→ ${r.transition}` : "",
     r.workLogAppended ? "worklog" : "",
     r.commentPosted ? "comment" : "",
@@ -60,6 +82,19 @@ export function runResultLine(r: RunResult): string {
     r.error ? `(${r.error})` : "",
   ].filter(Boolean);
   return bits.join(" ");
+}
+
+/** Multi-line batch summary with stop reason always last. */
+export function formatBatchSummary(ran: RunResult[], stoppedReason: string): string {
+  const lines = ran.map(runResultLine);
+  if (stoppedReason) lines.push(stoppedReason);
+  if (lines.length === 0) return "(nothing ran)";
+  const ok = ran.filter((r) => r.ok).length;
+  const fail = ran.length - ok;
+  if (ran.length > 0) {
+    lines.unshift(`batch: ${ok} ok, ${fail} failed, ${ran.length} total`);
+  }
+  return lines.join("\n");
 }
 
 export function registerWorkTool(pi: ExtensionAPI, session: SessionState): void {
@@ -83,17 +118,21 @@ export function registerWorkTool(pi: ExtensionAPI, session: SessionState): void 
         onUpdate?.({ content: [{ type: "text", text: msg }], details: {} });
         if (ctx.hasUI) ctx.ui.setStatus("cards", msg);
       };
-      const r = await runWorkById(session, cfg, ctx.cwd, params.id, params, notify);
-      if (ctx.hasUI) {
-        ctx.ui.setStatus(
-          "cards",
-          session.mode === "http" ? `cards · ${session.url}` : `cards · cli · ${session.workspaceDir}`,
-        );
+      try {
+        const r = await runWorkById(session, cfg, ctx.cwd, params.id, params, notify);
+        const line = runResultLine(r);
+        const text = truncateHead(`${line}\n${r.summary ?? ""}`.trimEnd(), {
+          maxBytes: DEFAULT_MAX_BYTES,
+        }).content;
+        if (!r.ok) throw new Error(text);
+        return { content: [{ type: "text", text }], details: { text, result: { ...r } } };
+      } catch (err) {
+        // ensure structured cards errors stay readable
+        if (err instanceof Error && err.message) throw err;
+        throw new Error(formatError(err));
+      } finally {
+        if (ctx.hasUI) ctx.ui.setStatus("cards", idleStatus(session));
       }
-      const line = runResultLine(r);
-      const text = truncateHead(`${line}\n${r.summary ?? ""}`, { maxBytes: DEFAULT_MAX_BYTES }).content;
-      if (!r.ok) throw new Error(text);
-      return { content: [{ type: "text", text }], details: { text, result: { ...r } } };
     },
     renderCall(args: Record<string, unknown>, theme: Theme) {
       return new Text(

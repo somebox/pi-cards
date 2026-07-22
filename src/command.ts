@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { CardsError } from "./client.ts";
 import { loadConfig, type CardsConfig } from "./config.ts";
-import { cardDetail, cardRows, compactRow } from "./format.ts";
+import { cardDetail, cardRows, compactRow, formatError } from "./format.ts";
 import { requireClient, resolveSession, session, type SessionState } from "./session.ts";
 
 const SUBCOMMANDS = ["board", "show", "search", "use", "connect", "export", "work"];
@@ -130,54 +130,7 @@ async function handle(
     }
     if (sub === "work") {
       // /cards work <id> [--force] [--keep] | /cards work --todo [--limit N] [--yes] [--status S]
-      const flags = new Set(rest.filter((a) => a.startsWith("--") && !a.includes(" ")));
-      const flagValue = (name: string): string | undefined => {
-        const i = rest.indexOf(name);
-        return i !== -1 ? rest[i + 1] : undefined;
-      };
-      const positional = rest.filter((a) => !a.startsWith("--") && a !== flagValue("--limit") && a !== flagValue("--status"));
-      const { runWorkById, runWorkBatch, runResultLine } = await import("./work-register.ts");
-      const notify = (msg: string) => {
-        if (ctx.hasUI) ctx.ui.setStatus("cards", msg);
-      };
-      if (flags.has("--todo")) {
-        if (!ctx.hasUI && !flags.has("--yes")) {
-          notifyOrPrint(ctx, "cards: /cards work --todo requires --yes in non-interactive modes", "error");
-          return;
-        }
-        const limit = Number(flagValue("--limit") ?? cfg.work?.batchLimit ?? 3);
-        const status = flagValue("--status") ?? "todo";
-        if (ctx.hasUI) {
-          const client = requireClient(s);
-          const candidates = await client.listCards({ board_id: s.board, status, limit });
-          const ok = await ctx.ui.confirm(
-            `work ${status} lane`,
-            `Run up to ${limit} card(s) sequentially?\n${candidates.map((c) => `  ${c.title}`).join("\n")}`,
-          );
-          if (!ok) return;
-        }
-        const { ran, stoppedReason } = await runWorkBatch(
-          s,
-          cfg,
-          ctx.cwd,
-          { status, limit },
-          notify,
-        );
-        const text = [...ran.map(runResultLine), stoppedReason].filter(Boolean).join("\n");
-        emit(pi, ctx, text || "(nothing ran)");
-        return;
-      }
-      const id = positional[0];
-      if (!id) throw new CardsError("validation_failed", "usage: /cards work <id> [--force] [--keep] | --todo [--limit N] [--yes]");
-      const r = await runWorkById(
-        s,
-        cfg,
-        ctx.cwd,
-        id,
-        { force: flags.has("--force"), keep: flags.has("--keep") },
-        notify,
-      );
-      emit(pi, ctx, `${runResultLine(r)}${r.summary ? `\n${r.summary}` : ""}`);
+      await handleWork(pi, s, cfg, rest, ctx);
       return;
     }
     if (sub === "export") {
@@ -192,18 +145,178 @@ async function handle(
       `unknown subcommand "${sub}" [valid: ${SUBCOMMANDS.join(", ")}]`,
     );
   } catch (err) {
-    if (err instanceof CardsError) {
-      notifyOrPrint(ctx, `cards: ${err.code}: ${err.message}`, "error");
+    notifyOrPrint(ctx, `cards: ${formatError(err)}`, "error");
+  }
+}
+
+/** Shared body for `/cards work …` and the `/work` alias. */
+async function handleWork(
+  pi: ExtensionAPI,
+  s: SessionState,
+  cfg: CardsConfig,
+  rest: string[],
+  ctx: ExtensionCommandContext,
+): Promise<void> {
+  // Flags may be `--name` or `--name=value`. Positionals cannot start with --.
+  const flagValue = (name: string): string | undefined => {
+    const eq = rest.find((a) => a.startsWith(`${name}=`));
+    if (eq) return eq.slice(name.length + 1);
+    const i = rest.indexOf(name);
+    if (i === -1) return undefined;
+    const next = rest[i + 1];
+    return next && !next.startsWith("--") ? next : undefined;
+  };
+  // Treat bare `--todo` / `--force` / `--keep` / `--yes` as booleans.
+  // Also accept `--name=value` forms for --limit / --status.
+  const flags = new Set(
+    rest.filter((a) => a.startsWith("--")).map((a) => a.split("=")[0]!).filter(Boolean),
+  );
+  const consumedValues = new Set(
+    ["--limit", "--status"]
+      .map((n) => {
+        const i = rest.indexOf(n);
+        return i !== -1 && rest[i + 1] && !rest[i + 1]!.startsWith("--") ? rest[i + 1] : undefined;
+      })
+      .filter((v): v is string => Boolean(v)),
+  );
+  const positional = rest.filter((a) => !a.startsWith("--") && !consumedValues.has(a));
+
+  const {
+    runWorkById,
+    runWorkBatch,
+    runResultLine,
+    formatBatchSummary,
+    idleStatus,
+  } = await import("./work-register.ts");
+
+  // Progress goes to footer status AND a transient notify so non-footer
+  // watchers (and the user staring at a "frozen" TUI) see movement.
+  let lastNotifyAt = 0;
+  const notify = (msg: string) => {
+    if (ctx.hasUI) {
+      ctx.ui.setStatus("cards", msg);
+      // Throttle toast spam — status bar is the continuous channel.
+      const now = Date.now();
+      if (now - lastNotifyAt > 4000) {
+        lastNotifyAt = now;
+        ctx.ui.notify(msg, "info");
+      }
+    } else {
+      console.error(`cards: ${msg}`);
+    }
+  };
+
+  try {
+    requireClient(s);
+
+    if (flags.has("--todo")) {
+      if (!ctx.hasUI && !flags.has("--yes")) {
+        notifyOrPrint(
+          ctx,
+          "cards: /cards work --todo requires --yes in non-interactive modes (print/json/rpc without a UI)",
+          "error",
+        );
+        return;
+      }
+      const rawLimit = flagValue("--limit") ?? String(cfg.work?.batchLimit ?? 3);
+      const limit = Number(rawLimit);
+      if (!Number.isFinite(limit) || limit <= 0) {
+        throw new CardsError(
+          "validation_failed",
+          `invalid --limit "${rawLimit}" (must be a positive number)`,
+        );
+      }
+      const status = flagValue("--status") ?? "todo";
+      const board = s.board ?? cfg.board;
+
+      if (ctx.hasUI) {
+        notify(`listing up to ${limit} card(s) in "${status}"${board ? ` on ${board}` : ""}…`);
+        const client = requireClient(s);
+        let candidates: Awaited<ReturnType<typeof client.listCards>> = [];
+        try {
+          candidates = await client.listCards({ board_id: board, status, limit });
+        } catch (err) {
+          throw new CardsError(
+            "list_failed",
+            `could not list "${status}" lane: ${formatError(err)}`,
+          );
+        }
+        if (candidates.length === 0) {
+          notifyOrPrint(
+            ctx,
+            `cards: lane "${status}" is empty${board ? ` on board "${board}"` : ""} — nothing to work. Try /cards board <id> or /cards to inspect.`,
+            "warning",
+          );
+          return;
+        }
+        const preview = candidates
+          .map((c) => `  ${c.id.replace(/^card_/, "").slice(0, 8)}  ${c.title}`)
+          .join("\n");
+        const ok = await ctx.ui.confirm(
+          `work ${status} lane (${candidates.length} visible, limit ${limit})`,
+          `Run up to ${limit} card(s) sequentially as ${s.actor}?\n\n${preview}\n\nEach card spawns a subagent (can take minutes). Cancel = no-op.`,
+        );
+        if (!ok) {
+          notifyOrPrint(ctx, "cards: work --todo cancelled", "info");
+          return;
+        }
+      }
+
+      notify(`starting batch: up to ${limit} from "${status}"…`);
+      const { ran, stoppedReason } = await runWorkBatch(
+        s,
+        cfg,
+        ctx.cwd,
+        { status, limit },
+        notify,
+      );
+      const text = formatBatchSummary(ran, stoppedReason);
+      emit(pi, ctx, text);
+      if (ran.length === 0) {
+        notifyOrPrint(ctx, `cards: ${stoppedReason || "nothing ran"}`, "warning");
+      } else if (ran.some((r) => !r.ok)) {
+        notifyOrPrint(ctx, `cards: batch finished with failures — see summary`, "error");
+      } else {
+        notifyOrPrint(ctx, `cards: batch done (${ran.length} card(s))`, "info");
+      }
       return;
     }
-    throw err;
+
+    const id = positional[0];
+    if (!id) {
+      throw new CardsError(
+        "validation_failed",
+        "usage: /cards work <id> [--force] [--keep]   or   /cards work --todo [--limit N] [--status S] [--yes]\n" +
+          "  <id>     full card_… id or leading-8 short id\n" +
+          "  --todo   drain the lane (default status=todo, limit from work.batchLimit)\n" +
+          "  --yes    required for --todo in non-interactive modes\n" +
+          "Alias: /work …",
+      );
+    }
+
+    notify(`starting work on ${id}…`);
+    const r = await runWorkById(
+      s,
+      cfg,
+      ctx.cwd,
+      id,
+      { force: flags.has("--force"), keep: flags.has("--keep") },
+      notify,
+    );
+    const text = `${runResultLine(r)}${r.summary ? `\n${r.summary}` : ""}`;
+    emit(pi, ctx, text);
+    notifyOrPrint(ctx, `cards: ${runResultLine(r)}`, r.ok ? "info" : "error");
+  } finally {
+    if (ctx.hasUI) {
+      ctx.ui.setStatus("cards", idleStatus(s));
+    }
   }
 }
 
 export function registerCardsCommand(pi: ExtensionAPI, s: SessionState = session): void {
   pi.registerCommand("cards", {
     description:
-      "View the Cards workspace: /cards [board <id>] [show <id>] [search <q>] [connect [url]] — board UI and card execution land per the pi-cards series",
+      "Cards workspace: /cards | board | show <id> | search <q> | use <id> | connect [url] | work <id|--todo> | export",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       // Union of subcommands and cached short-ids, prefix-filtered.
       const items: AutocompleteItem[] = [
@@ -217,5 +330,34 @@ export function registerCardsCommand(pi: ExtensionAPI, s: SessionState = session
       return items.length > 0 ? items : null;
     },
     handler: (args, ctx) => handle(pi, s, args, ctx),
+  });
+
+  // Short alias — users type `/work --todo` as often as `/cards work --todo`.
+  pi.registerCommand("work", {
+    description:
+      "Execute cards: /work <id> [--force] [--keep] | /work --todo [--limit N] [--status S] [--yes]",
+    getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
+      const items: AutocompleteItem[] = [
+        { value: "--todo", label: "--todo", description: "drain the todo lane" },
+        { value: "--force", label: "--force" },
+        { value: "--keep", label: "--keep" },
+        { value: "--limit", label: "--limit", description: "max cards in a --todo batch" },
+        { value: "--yes", label: "--yes", description: "skip confirm in non-interactive modes" },
+        ...[...s.shortIds.keys()].map((id) => ({
+          value: id,
+          label: id,
+          description: s.titles.get(id) ?? s.shortIds.get(id),
+        })),
+      ].filter((i) => i.value.startsWith(prefix));
+      return items.length > 0 ? items : null;
+    },
+    handler: async (args, ctx) => {
+      const cfg = loadConfig(ctx.cwd);
+      try {
+        await handleWork(pi, s, cfg, args.trim().split(/\s+/).filter(Boolean), ctx);
+      } catch (err) {
+        notifyOrPrint(ctx, `cards: ${formatError(err)}`, "error");
+      }
+    },
   });
 }

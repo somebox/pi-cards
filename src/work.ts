@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Card, CardsClient } from "./client.ts";
 import type { CardsConfig } from "./config.ts";
+import { formatError } from "./format.ts";
 import { shortId, type SessionState } from "./session.ts";
 import { spawnSubagent, type SubagentOptions, type SubagentResult } from "./subagent.ts";
 
@@ -40,6 +41,8 @@ export interface RunResult {
   ok: boolean;
   stage: "preflight" | "claim" | "spawn" | "closeout" | "done";
   cardId: string;
+  /** Card title when known — for richer failure / progress lines. */
+  title?: string;
   transition?: string;
   workLogAppended: boolean;
   commentPosted: boolean;
@@ -143,6 +146,11 @@ async function gitDiffStat(exec: WorkDeps["exec"], cwd: string, since: string): 
   return res.code === 0 ? res.stdout.trim() : "";
 }
 
+function cardLabel(card: { id: string; title?: string }): string {
+  const title = card.title?.trim();
+  return title ? `${shortId(card.id)} "${title}"` : shortId(card.id);
+}
+
 /** Execute one card end-to-end (spec §6.5). */
 export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {}): Promise<RunResult> {
   const { client, session } = deps;
@@ -157,106 +165,140 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
     released: false,
   };
 
-  const card = await client.getCard(id);
-  out.cardId = card.id;
-  const refusal = preflight(card, session.actor, { force: opts.force, terminalStatus: terminal });
-  if (refusal) {
-    out.error = refusal;
+  try {
+    deps.onUpdate?.(`loading ${shortId(id)}…`);
+    const card = await client.getCard(id);
+    out.cardId = card.id;
+    out.title = card.title;
+    const refusal = preflight(card, session.actor, { force: opts.force, terminalStatus: terminal });
+    if (refusal) {
+      out.error = refusal;
+      deps.onUpdate?.(`skipped ${cardLabel(card)}: ${refusal}`);
+      return out;
+    }
+
+    const headAtClaim = await gitHead(deps.exec, deps.cwd);
+
+    // Claim (+ in_progress when the board declares that transition).
+    let current = card;
+    if (!opts.preclaimed) {
+      out.stage = "claim";
+      deps.onUpdate?.(`claiming ${cardLabel(card)}…`);
+      const inProgress = (deps.transitions[card.status] ?? []).includes("in_progress")
+        ? "in_progress"
+        : undefined;
+      current = await client.claim(card.id, card.version, inProgress);
+      session.activeWorkCard = current.id;
+      session.dirty = true;
+    } else {
+      session.activeWorkCard = current.id;
+      session.dirty = true;
+    }
+
+    // One-hop link titles (best effort).
+    const linkTitles = new Map<string, string>();
+    for (const l of (current.links ?? []) as Array<{ target?: string }>) {
+      if (!l.target) continue;
+      try {
+        linkTitles.set(l.target, (await client.getCard(l.target)).title);
+      } catch {
+        // Missing targets render as short ids.
+      }
+    }
+
+    out.stage = "spawn";
+    const timeoutMs = deps.cfg.work?.timeoutMs ?? 0;
+    const timeoutHint =
+      timeoutMs > 0 ? `; timeout ${Math.round(timeoutMs / 60000)}m` : "";
+    deps.onUpdate?.(`spawning subagent for ${cardLabel(current)}${timeoutHint}…`);
+    const started = Date.now();
+    const result = await deps.spawn({
+      prompt: buildPrompt(current, linkTitles),
+      cwd: deps.cwd,
+      timeoutMs: timeoutMs > 0 ? timeoutMs : undefined,
+      onUpdate: deps.onUpdate
+        ? (p) => {
+            const secs = Math.round((Date.now() - started) / 1000);
+            const last = p.lastText ? ` — ${p.lastText.split("\n")[0]!.slice(0, 60)}` : "";
+            deps.onUpdate?.(
+              `working ${cardLabel(current)}… ${p.lines} events, ${secs}s${last}`,
+            );
+          }
+        : undefined,
+    });
+    const ok = result.exitCode === 0 && !result.aborted && result.error === undefined;
+    out.summary = (result.text || result.error || "").slice(0, 800);
+
+    out.stage = "closeout";
+    deps.onUpdate?.(ok ? `closing out ${cardLabel(current)}…` : `recording failure for ${cardLabel(current)}…`);
+    const decision = closeoutDecision(ok, current, deps.transitions, deps.cfg, opts);
+    let latest = await client.getCard(current.id);
+
+    // Work log entry (type declares work_log).
+    if (deps.hasWorkLog) {
+      const headAfter = (await gitHead(deps.exec, deps.cwd)) ?? headAtClaim ?? "unknown";
+      await client.appendEntry(
+        current.id,
+        "work_log",
+        {
+          author: session.actor,
+          commit_hash: headAfter,
+          notes: out.summary || (ok ? "completed" : "failed"),
+          timestamp: now().toISOString(),
+        },
+        latest.version,
+      );
+      out.workLogAppended = true;
+      latest = await client.getCard(current.id);
+    }
+
+    // Completion/failure comment with diff stat.
+    const diffstat = headAtClaim ? await gitDiffStat(deps.exec, deps.cwd, headAtClaim) : "";
+    const body =
+      decision.kind === "success"
+        ? `completed by ${session.actor} (subagent run)${diffstat ? `\n\n${diffstat}` : ""}${out.summary ? `\n\n${out.summary}` : ""}`
+        : `failed: ${result.error ?? "subagent error"}${out.summary ? `\n\n${out.summary}` : ""}`;
+    await client.addComment(current.id, body);
+    out.commentPosted = true;
+
+    // Transition.
+    if (decision.transition) {
+      latest = await client.getCard(current.id);
+      await client.updateCard(current.id, { status: decision.transition }, latest.version);
+      out.transition = decision.transition;
+    }
+
+    // Release on failure unless --keep.
+    if (decision.release) {
+      latest = await client.getCard(current.id);
+      try {
+        await client.release(current.id, latest.version);
+        out.released = true;
+      } catch {
+        out.error = "release unsupported on this backend — claim kept";
+      }
+    }
+
+    out.ok = ok;
+    out.stage = "done";
+    if (out.released || ok) session.activeWorkCard = undefined;
+    session.dirty = true;
+    if (!ok && !out.error) {
+      if (result.aborted && /timeout/i.test(result.error ?? "")) {
+        out.error = result.error;
+      } else if (result.aborted) {
+        out.error = result.error ?? "subagent aborted";
+      } else {
+        out.error = result.error ?? "subagent failed";
+      }
+    }
+    return out;
+  } catch (err) {
+    // Surface backend/spawn crashes as RunResult errors so callers never hang
+    // waiting on an uncaught throw with no status restore.
+    out.error = formatError(err);
     return out;
   }
-
-  const headAtClaim = await gitHead(deps.exec, deps.cwd);
-
-  // Claim (+ in_progress when the board declares that transition).
-  let current = card;
-  if (!opts.preclaimed) {
-    out.stage = "claim";
-    const inProgress = (deps.transitions[card.status] ?? []).includes("in_progress")
-      ? "in_progress"
-      : undefined;
-    current = await client.claim(card.id, card.version, inProgress);
-    session.activeWorkCard = current.id;
-    session.dirty = true;
-  }
-
-  // One-hop link titles (best effort).
-  const linkTitles = new Map<string, string>();
-  for (const l of (current.links ?? []) as Array<{ target?: string }>) {
-    if (!l.target) continue;
-    try {
-      linkTitles.set(l.target, (await client.getCard(l.target)).title);
-    } catch {
-      // Missing targets render as short ids.
-    }
-  }
-
-  out.stage = "spawn";
-  deps.onUpdate?.(`working ${shortId(current.id)}…`);
-  const result = await deps.spawn({
-    prompt: buildPrompt(current, linkTitles),
-    cwd: deps.cwd,
-    onUpdate: deps.onUpdate
-      ? (p) => deps.onUpdate?.(`working ${shortId(current.id)}… (${p.lines} events)`)
-      : undefined,
-  });
-  const ok = result.exitCode === 0 && !result.aborted && result.error === undefined;
-  out.summary = (result.text || result.error || "").slice(0, 800);
-
-  out.stage = "closeout";
-  const decision = closeoutDecision(ok, current, deps.transitions, deps.cfg, opts);
-  let latest = await client.getCard(current.id);
-
-  // Work log entry (type declares work_log).
-  if (deps.hasWorkLog) {
-    const headAfter = (await gitHead(deps.exec, deps.cwd)) ?? headAtClaim ?? "unknown";
-    await client.appendEntry(
-      current.id,
-      "work_log",
-      {
-        author: session.actor,
-        commit_hash: headAfter,
-        notes: out.summary || (ok ? "completed" : "failed"),
-        timestamp: now().toISOString(),
-      },
-      latest.version,
-    );
-    out.workLogAppended = true;
-    latest = await client.getCard(current.id);
-  }
-
-  // Completion/failure comment with diff stat.
-  const diffstat = headAtClaim ? await gitDiffStat(deps.exec, deps.cwd, headAtClaim) : "";
-  const body =
-    decision.kind === "success"
-      ? `completed by ${session.actor} (subagent run)${diffstat ? `\n\n${diffstat}` : ""}${out.summary ? `\n\n${out.summary}` : ""}`
-      : `failed: ${result.error ?? "subagent error"}${out.summary ? `\n\n${out.summary}` : ""}`;
-  await client.addComment(current.id, body);
-  out.commentPosted = true;
-
-  // Transition.
-  if (decision.transition) {
-    latest = await client.getCard(current.id);
-    await client.updateCard(current.id, { status: decision.transition }, latest.version);
-    out.transition = decision.transition;
-  }
-
-  // Release on failure unless --keep.
-  if (decision.release) {
-    latest = await client.getCard(current.id);
-    try {
-      await client.release(current.id, latest.version);
-      out.released = true;
-    } catch {
-      out.error = "release unsupported on this backend — claim kept";
-    }
-  }
-
-  out.ok = ok;
-  out.stage = "done";
-  if (out.released || ok) session.activeWorkCard = undefined;
-  session.dirty = true;
-  if (!ok && !out.error) out.error = result.error ?? "subagent failed";
-  return out;
 }
 
 /** Batch: drain a lane sequentially (spec §6.5). */
@@ -266,23 +308,43 @@ export async function runBatch(
 ): Promise<{ ran: RunResult[]; stoppedReason: string }> {
   const { client, session } = deps;
   const status = opts.status ?? "todo";
+  const board = session.board;
   const ran: RunResult[] = [];
   let stoppedReason = "";
 
+  if (opts.limit <= 0) {
+    return { ran, stoppedReason: `invalid batch limit ${opts.limit} (must be ≥ 1)` };
+  }
+
+  deps.onUpdate?.(
+    `batch: taking up to ${opts.limit} from ${status}${board ? ` on ${board}` : ""} as ${session.actor}…`,
+  );
+
   for (let i = 0; i < opts.limit; i++) {
+    deps.onUpdate?.(`take-next ${i + 1}/${opts.limit} from ${status}…`);
     const take = () =>
       client.takeNext({
         assign_to: session.actor,
         status,
         type_id: opts.type_id,
-        board_id: session.board,
+        board_id: board,
       });
     // {card:null} is race-vs-empty ambiguous — re-issue once (api-surface §11).
-    const next = (await take()) ?? (await take());
-    if (next === null) {
-      stoppedReason = `lane ${status} empty after ${ran.length} card(s)`;
+    let next: Card | null;
+    try {
+      next = (await take()) ?? (await take());
+    } catch (err) {
+      stoppedReason = `take-next failed: ${formatError(err)}`;
       break;
     }
+    if (next === null) {
+      stoppedReason =
+        ran.length === 0
+          ? `lane "${status}" is empty${board ? ` on board "${board}"` : ""} — nothing to claim`
+          : `lane "${status}" empty after ${ran.length} card(s)`;
+      break;
+    }
+    deps.onUpdate?.(`claimed ${cardLabel(next)} (${i + 1}/${opts.limit})`);
     const result = await runCard(deps, next.id, { preclaimed: true });
     ran.push(result);
     if (!result.ok) {
@@ -293,15 +355,19 @@ export async function runBatch(
   }
 
   // Handoff comment on the next unstarted card (one per batch, §6.7).
-  if (stoppedReason !== "" && !stoppedReason.startsWith("lane")) {
-    const remaining = (await client.listCards({ status, board_id: session.board })).filter(
-      (c) => !c.owner,
-    );
-    if (remaining.length > 0) {
-      await client.addComment(
-        remaining[0].id,
-        `not started in this batch (${stoppedReason}); ${ran.length} card(s) completed by ${session.actor}`,
+  if (stoppedReason !== "" && !stoppedReason.startsWith("lane") && !stoppedReason.startsWith("take-next") && !stoppedReason.startsWith("invalid")) {
+    try {
+      const remaining = (await client.listCards({ status, board_id: board })).filter(
+        (c) => !c.owner,
       );
+      if (remaining.length > 0) {
+        await client.addComment(
+          remaining[0].id,
+          `not started in this batch (${stoppedReason}); ${ran.length} card(s) completed by ${session.actor}`,
+        );
+      }
+    } catch {
+      // Handoff is best-effort; don't mask the original stop reason.
     }
   }
   return { ran, stoppedReason };
