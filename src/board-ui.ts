@@ -442,18 +442,21 @@ export async function openBoard(
     } else if (action.kind === "work") {
       const ok = await ctx.ui.confirm(
         `work ${shortId(action.cardId)}`,
-        "Claim this card and run a subagent on it?\n\nProgress appears in the footer status. This can take minutes.",
+        "Claim this card and run a subagent on it?\n\nProgress streams above the editor (/runners to inspect). This can take minutes.",
       );
       if (!ok) {
         ctx.ui.notify("work cancelled", "info");
       } else {
-        const { runWorkById, runResultLine, idleStatus } = await import("./work-register.ts");
+        const { runWorkById, runResultLine, idleStatus, bindWorkUi } = await import("./work-register.ts");
         const { formatError } = await import("./format.ts");
+        const { runners } = await import("./runner-registry.ts");
         try {
+          bindWorkUi(ctx);
+          idleStatus(session);
           ctx.ui.setStatus("cards", `starting work on ${shortId(action.cardId)}…`);
-          const r = await runWorkById(session, cfg, ctx.cwd, action.cardId, {}, (msg) =>
-            ctx.ui.setStatus("cards", msg),
-          );
+          const r = await runWorkById(session, cfg, ctx.cwd, action.cardId, {}, (msg) => {
+            if (runners.active().length === 0) ctx.ui.setStatus("cards", msg);
+          });
           ctx.ui.notify(runResultLine(r), r.ok ? "info" : "error");
         } catch (err) {
           ctx.ui.notify(`work failed: ${formatError(err)}`, "error");

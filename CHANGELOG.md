@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Close-out: per-type `work_log` detection**: `/cards work` used a
+  board-wide `some(type has work_log)` flag, so cards whose type lacks
+  the field (e.g. `research-goal`, which only has `sources`) still tried
+  `append_entry(work_log)` and hard-failed close-out after a successful
+  subagent run (`unknown_field`). Detection is now a `Set` of type ids;
+  append failures are non-fatal so comment + transition still complete.
+- **Live work activity + `/runners`**: card-work subagents now stream richer
+  progress (tool starts/ends, turns, assistant text) into a multi-line widget
+  above the editor and a one-line footer (`cards · #id phase 1m12s · bash`).
+  New `/runners` overlay (alias `/cards-runners`): list active/recent runs,
+  open detail, cancel (`x`/`X` all), pause/resume between tools
+  (`p`, SIGSTOP/CONT),
+  steer with a prompt (`s`) when the child is RPC-controllable. Subagents
+  prefer `pi --mode rpc` (stdin abort/steer; stdin closed on settle) and fall
+  back to print-json. Batch runs show `1/3` indices. Session shutdown cancels
+  outstanding runners.
 - **`/cards work` feedback**: progress on every stage (list → confirm →
   claim → spawn → close-out) via footer status + throttled toasts; cancel
   and empty-lane paths speak instead of going silent; batch summary always

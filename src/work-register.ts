@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import type { CardsConfig } from "./config.ts";
 import { loadConfig } from "./config.ts";
 import { formatError } from "./format.ts";
+import { runners } from "./runner-registry.ts";
 import { requireClient, type SessionState } from "./session.ts";
 import {
   boardIntrospection,
@@ -20,13 +21,34 @@ import {
   type RunResult,
 } from "./work.ts";
 
+/** Attach footer status + multi-line widget to the runner registry (TUI). */
+export function bindWorkUi(ctx: {
+  hasUI?: boolean;
+  ui?: {
+    setStatus?: (key: string, text: string | undefined) => void;
+    setWidget?: (key: string, lines: string[] | undefined) => void;
+    notify?: (msg: string, level?: "info" | "warning" | "error") => void;
+  };
+}): void {
+  if (!ctx.hasUI || !ctx.ui) return;
+  runners.setUiBridge({
+    setStatus: (key, text) => ctx.ui?.setStatus?.(key, text),
+    setWidget: (key, lines) => ctx.ui?.setWidget?.(key, lines),
+    notify: (msg, level) => ctx.ui?.notify?.(msg, level),
+  });
+  runners.setIdleStatus(idleStatusPlaceholder);
+}
+
+// Overwritten once a session is known; keeps bridge restorations sensible.
+let idleStatusPlaceholder = "cards";
+
 /** Run one card by id with the real subagent spawner. */
 export async function runWorkById(
   session: SessionState,
   cfg: CardsConfig,
   cwd: string,
   id: string,
-  opts: { force?: boolean; keep?: boolean },
+  opts: { force?: boolean; keep?: boolean; signal?: AbortSignal },
   notify?: (msg: string) => void,
 ): Promise<RunResult> {
   const client = requireClient(session);
@@ -60,11 +82,15 @@ export async function runWorkBatch(
 
 /** Idle footer status for the cards extension. */
 export function idleStatus(session: SessionState): string {
-  return session.mode === "http"
-    ? `cards · ${session.url}`
-    : session.mode === "cli"
-      ? `cards · cli · ${session.workspaceDir}`
-      : "cards · not connected";
+  const text =
+    session.mode === "http"
+      ? `cards · ${session.url}`
+      : session.mode === "cli"
+        ? `cards · cli · ${session.workspaceDir}`
+        : "cards · not connected";
+  idleStatusPlaceholder = text;
+  runners.setIdleStatus(text);
+  return text;
 }
 
 /** Human-readable one-liner for a finished run. */
@@ -112,14 +138,25 @@ export function registerWorkTool(pi: ExtensionAPI, session: SessionState): void 
       force: Type.Optional(Type.Boolean({ description: "Run despite ownership/terminal status" })),
       keep: Type.Optional(Type.Boolean({ description: "Keep the claim on failure" })),
     }),
-    async execute(_id, params, _signal, onUpdate, ctx) {
+    async execute(_id, params, signal, onUpdate, ctx) {
       const cfg = loadConfig(ctx.cwd);
+      bindWorkUi(ctx);
+      idleStatus(session);
       const notify = (msg: string) => {
         onUpdate?.({ content: [{ type: "text", text: msg }], details: {} });
-        if (ctx.hasUI) ctx.ui.setStatus("cards", msg);
+        // Registry drives multi-line widget + richer footer while a run is live;
+        // keep single-line status as a fallback for pre-spawn stages.
+        if (ctx.hasUI && runners.active().length === 0) ctx.ui.setStatus("cards", msg);
       };
       try {
-        const r = await runWorkById(session, cfg, ctx.cwd, params.id, params, notify);
+        const r = await runWorkById(
+          session,
+          cfg,
+          ctx.cwd,
+          params.id,
+          { ...params, signal },
+          notify,
+        );
         const line = runResultLine(r);
         const text = truncateHead(`${line}\n${r.summary ?? ""}`.trimEnd(), {
           maxBytes: DEFAULT_MAX_BYTES,

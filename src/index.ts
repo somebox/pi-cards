@@ -6,18 +6,21 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCardsCommand } from "./command.ts";
 import { loadConfig } from "./config.ts";
 import { registerContext, registerMentionAutocomplete } from "./context.ts";
+import { runners } from "./runner-registry.ts";
+import { registerRunnersCommand } from "./runners-ui.ts";
 import { requireClient, resolveSession, session } from "./session.ts";
 import { registerSyncHooks } from "./sync-register.ts";
 import { registerReadTools } from "./tools.ts";
 import { registerWriteTools } from "./tools-write.ts";
 import { registerTypedToolsFromWorkspace } from "./tools-typed.ts";
-import { registerWorkTool } from "./work-register.ts";
+import { bindWorkUi, idleStatus, registerWorkTool } from "./work-register.ts";
 
 export default function (pi: ExtensionAPI) {
   registerReadTools(pi, session);
   registerWriteTools(pi, session);
   registerWorkTool(pi, session);
   registerCardsCommand(pi, session);
+  registerRunnersCommand(pi);
   registerContext(pi, session);
   registerSyncHooks(pi, session);
 
@@ -35,10 +38,8 @@ export default function (pi: ExtensionAPI) {
         // Cache stays empty; typed tools skipped (generic tools remain).
       }
       if (ctx.hasUI) {
-        ctx.ui.setStatus(
-          "cards",
-          session.mode === "http" ? `cards · ${session.url}` : `cards · cli · ${session.workspaceDir}`,
-        );
+        bindWorkUi(ctx);
+        ctx.ui.setStatus("cards", idleStatus(session));
         registerMentionAutocomplete(ctx, session);
       }
     } catch (err) {
@@ -52,6 +53,11 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    if (ctx.hasUI) ctx.ui.setStatus("cards", undefined);
+    runners.cancelAll();
+    runners.setUiBridge(undefined);
+    if (ctx.hasUI) {
+      ctx.ui.setWidget?.("cards-work", undefined);
+      ctx.ui.setStatus("cards", undefined);
+    }
   });
 }

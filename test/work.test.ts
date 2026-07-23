@@ -14,6 +14,7 @@ import {
 } from "../src/client.ts";
 import { withDefaults } from "../src/config.ts";
 import { formatError } from "../src/format.ts";
+import { runners } from "../src/runner-registry.ts";
 import { SessionState } from "../src/session.ts";
 import type { SubagentOptions, SubagentResult } from "../src/subagent.ts";
 import {
@@ -115,7 +116,7 @@ function deps(client: FakeClient, spawnResult: SubagentResult, cfg = withDefault
     cwd: "/repo",
     columns: COLUMNS,
     transitions: TRANSITIONS,
-    hasWorkLog: true,
+    workLogTypes: new Set(["programming-task"]),
     spawn: async (_opts: SubagentOptions) => spawnResult,
     exec: async (cmd: string, args: string[]) => {
       if (args[0] === "rev-parse") return { stdout: "abc1234\n", code: 0 };
@@ -183,6 +184,92 @@ test("runCard success: claim(in_progress) → spawn → worklog(UTC) → comment
   assert.ok(append?.includes("pi:2026-07-18T16:00:00.000Z"), `UTC ISO timestamp: ${append}`);
   assert.ok(client.log.includes("update:review"));
   assert.equal(client.state.owner, "pi");
+});
+
+test("runCard success on type without work_log: skip append, still comment + review", async () => {
+  const research = card({
+    id: "card_ded1a923e9d54aa691a76384f2693bf5",
+    type_id: "research-goal",
+    title: "Evaluate FTS5",
+    fields: { hypothesis: "LIKE is enough", conclusion: "FTS5 chosen" },
+  });
+  const client = new FakeClient(research);
+  const r = await runCard(deps(client, SUCCESS), client.state.id);
+  assert.equal(r.ok, true);
+  assert.equal(r.transition, "review");
+  assert.equal(r.workLogAppended, false);
+  assert.equal(r.commentPosted, true);
+  assert.ok(!client.log.some((l) => l.startsWith("append:work_log:")), "no work_log append");
+  assert.ok(client.log.includes("update:review"));
+});
+
+test("runCard: work_log append failure does not block comment + transition", async () => {
+  const client = new FakeClient(card());
+  client.appendEntry = async () => {
+    throw new CardsError("unknown_field", "Unknown field for this card type", {
+      field: "work_log",
+    });
+  };
+  const r = await runCard(deps(client, SUCCESS), client.state.id);
+  assert.equal(r.ok, true, "spawn succeeded — closeout continues");
+  assert.equal(r.workLogAppended, false);
+  assert.equal(r.commentPosted, true);
+  assert.ok(client.log.includes("update:review"));
+  assert.match(r.error ?? "", /work_log/);
+});
+
+test("runCard keeps runner active through closeout", async () => {
+  const c = card({ id: "card_44444444444444444444444444444444" });
+  const client = new FakeClient(c);
+  let phaseAtComment: string | undefined;
+  client.addComment = async () => {
+    phaseAtComment = runners.getByCard(c.id)?.phase;
+    return {};
+  };
+  const r = await runCard(deps(client, SUCCESS), c.id);
+  assert.equal(r.ok, true);
+  assert.equal(phaseAtComment, "closeout");
+  assert.equal(runners.getByCard(c.id), undefined, "runner becomes terminal after closeout");
+  assert.equal(runners.list().find((run) => run.cardId === c.id)?.phase, "done");
+});
+
+test("runCard marks runner failed when closeout throws", async () => {
+  const c = card({ id: "card_55555555555555555555555555555555" });
+  const client = new FakeClient(c);
+  client.addComment = async () => {
+    throw new Error("comment backend unavailable");
+  };
+  const r = await runCard(deps(client, SUCCESS), c.id);
+  assert.equal(r.ok, false);
+  assert.equal(r.stage, "closeout");
+  assert.match(r.error ?? "", /comment backend unavailable/);
+  assert.equal(runners.list().find((run) => run.cardId === c.id)?.phase, "failed");
+});
+
+test("runCard releases a failed run when failure closeout throws", async () => {
+  const c = card({ id: "card_66666666666666666666666666666666" });
+  const client = new FakeClient(c);
+  client.addComment = async () => {
+    throw new Error("comment backend unavailable");
+  };
+  const r = await runCard(deps(client, FAILURE), c.id);
+  assert.equal(r.ok, false);
+  assert.equal(r.released, true);
+  assert.ok(client.log.includes("release"));
+  assert.match(r.error ?? "", /pi exited 1/);
+  assert.match(r.error ?? "", /comment backend unavailable/);
+});
+
+test("runCard preserves the subagent error when release fails", async () => {
+  const c = card({ id: "card_77777777777777777777777777777777" });
+  const client = new FakeClient(c);
+  client.release = async () => {
+    throw new CardsError("unsupported_backend", "release is unavailable");
+  };
+  const r = await runCard(deps(client, FAILURE), c.id);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /pi exited 1/);
+  assert.match(r.error ?? "", /release.*unsupported_backend/);
 });
 
 test("runCard failure: failure comment + release, no transition", async () => {
@@ -261,6 +348,19 @@ test("runCard: progress callbacks fire at claim and spawn", async () => {
   await runCard(d, client.state.id);
   assert.ok(msgs.some((m) => /claiming|loading/.test(m)), `got: ${msgs.join(" | ")}`);
   assert.ok(msgs.some((m) => /spawning subagent|working/.test(m)), `got: ${msgs.join(" | ")}`);
+});
+
+test("runCard forwards parent cancellation signal to the spawner", async () => {
+  const client = new FakeClient(card());
+  const controller = new AbortController();
+  const d = deps(client, SUCCESS);
+  let received: AbortSignal | undefined;
+  d.spawn = async (opts) => {
+    received = opts.signal;
+    return SUCCESS;
+  };
+  await runCard(d, client.state.id, { signal: controller.signal });
+  assert.equal(received, controller.signal);
 });
 
 // ---- work-register presentation helpers ----

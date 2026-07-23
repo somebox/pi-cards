@@ -6,6 +6,7 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { CardsError } from "./client.ts";
 import { loadConfig, type CardsConfig } from "./config.ts";
 import { cardDetail, cardRows, compactRow, formatError } from "./format.ts";
+import { runners } from "./runner-registry.ts";
 import { requireClient, resolveSession, session, type SessionState } from "./session.ts";
 
 const SUBCOMMANDS = ["board", "show", "search", "use", "connect", "export", "work"];
@@ -191,13 +192,18 @@ async function handleWork(
 
   // Progress goes to footer status AND a transient notify so non-footer
   // watchers (and the user staring at a "frozen" TUI) see movement.
+  // While a runner is live the registry drives setWidget + footer.
+  const { bindWorkUi, idleStatus: setIdle } = await import("./work-register.ts");
+  bindWorkUi(ctx);
+  setIdle(s);
   let lastNotifyAt = 0;
   const notify = (msg: string) => {
     if (ctx.hasUI) {
-      ctx.ui.setStatus("cards", msg);
-      // Throttle toast spam — status bar is the continuous channel.
+      // Avoid clobbering the live runner footer during spawn/tooling.
+      if (runners.active().length === 0) ctx.ui.setStatus("cards", msg);
+      // Throttle toast spam — status bar / widget is the continuous channel.
       const now = Date.now();
-      if (now - lastNotifyAt > 4000) {
+      if (now - lastNotifyAt > 5000) {
         lastNotifyAt = now;
         ctx.ui.notify(msg, "info");
       }
@@ -335,7 +341,7 @@ export function registerCardsCommand(pi: ExtensionAPI, s: SessionState = session
   // Short alias — users type `/work --todo` as often as `/cards work --todo`.
   pi.registerCommand("work", {
     description:
-      "Execute cards: /work <id> [--force] [--keep] | /work --todo [--limit N] [--status S] [--yes]",
+      "Execute cards: /work <id> [--force] [--keep] | /work --todo [--limit N] [--status S] [--yes]  (live runs: /runners)",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       const items: AutocompleteItem[] = [
         { value: "--todo", label: "--todo", description: "drain the todo lane" },

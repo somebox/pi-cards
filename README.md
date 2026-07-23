@@ -32,6 +32,8 @@ pi install ~/src/pi-cards
   search, context injection, board switching, backend status/re-resolve,
   subagent execution, git persistence. **`/work`** is a short alias for
   `/cards work`.
+- **`/runners`** — live inspector for card-work subagents (list, detail,
+  cancel / pause / resume / steer). Also `/cards-runners`.
 - **Tools for the agent**: `cards_list`, `cards_get`, `cards_search`,
   `cards_create`, `cards_update`, `cards_comment`, `cards_append_entry`,
   `cards_claim`, `cards_release`, `cards_take_next`, `cards_work`, plus typed
@@ -87,11 +89,13 @@ same key) before surfacing the structured error verbatim (including
   `2 × card types + 11` — small enough to keep always-registered. A
   search-tools loader would add a failure mode for no measurable prompt
   savings. Revisit if workspaces grow dozens of types.
-- **Subagent = `pi --mode json -p --no-session` subprocess**, isolated
-  behind one `spawnSubagent()` function (spec open question #3). The child
-  inherits this extension's tools (globally installed, or via `-e` in dev).
-  Default timeout is 20 minutes (`work.timeoutMs`); progress streams to the
-  footer status bar (and throttled toasts) so a long run never looks frozen.
+- **Subagent = `pi --mode rpc --no-session` subprocess** (falls back to
+  `--mode json -p`), isolated behind one `spawnSubagent()` function (spec
+  open question #3). RPC gives the parent a stdin control channel (abort +
+  steer); pause uses `SIGSTOP`/`SIGCONT`. The child inherits this extension's
+  tools (globally installed, or via `-e` in dev). Default timeout is 20
+  minutes (`work.timeoutMs`). Progress streams into a multi-line widget and
+  the footer; open **`/runners`** to inspect or control live work.
 - **Card bookkeeping is the orchestrator's job.** Subagent prompts forbid
   card mutations; claim/worklog/comment/transition happen only in the
   close-out path, with real git hashes and UTC timestamps.
@@ -109,10 +113,25 @@ Feedback contract:
 
 - **Cancel** the confirm dialog → explicit `work --todo cancelled` (not silence).
 - **Empty lane** → warning naming the board/status and pointing at `/cards`.
-- **In flight** → footer status like `spawning subagent for a1b2c3d4 "Title"…`,
-  then `working … N events, 12s`.
-- **Done / failed** → transcript summary plus a toast; footer restores to the
-  idle `cards · …` line. Failures keep the structured `code: message` form.
+- **In flight** → multi-line widget (`cards work · N running`) with per-card
+  phase/tool crumbs + footer `cards · #id thinking 0m42s · bash`; open
+  `/runners` for the interactive list (j/k, enter detail, x cancel, p pause,
+  s steer).
+- **Done / failed** → transcript summary plus a toast; widget clears after a
+  short recent window; footer restores to the idle `cards · …` line. Failures
+  keep the structured `code: message` form.
+
+### `/runners` cheatsheet
+
+```text
+/runners                 # TUI overlay (or text dump outside TUI)
+j/k  enter               # move / open detail
+x / c                    # cancel selected
+X                        # cancel all
+p                        # pause / resume between tools (SIGSTOP)
+s                        # steer prompt (RPC children only)
+q / esc                  # close (detail → list → quit)
+```
 
 ## Dogfood transcript (verified 2026-07-18)
 
@@ -134,7 +153,7 @@ A trivial probe card was claimed, worked by a subagent, and closed out
 ```console
 npm install
 npm run typecheck   # tsc --noEmit
-npm test            # node --test (66 tests)
+npm test            # node --test
 ```
 
 Tests use a fixture workspace under `test/fixtures/workspace/` (definitions
