@@ -1,23 +1,78 @@
 # Changelog
 
 ## Unreleased
+- **SSE cursor preservation (cards c3d8546)**: ephemeral events that
+  deliberately omit the SSE `id:` field (cards commit 7cd5bd1) no longer
+  reset the listener's last durable cursor. `src/sse.ts` only advances
+  `lastEventId` when a frame carries a non-empty id, so reconnects send
+  the correct `Last-Event-ID` and catch-up is reliable.
+- **Paged `/v1/events` catch-up**: the board component now pages
+  `GET /v1/events?since=…&limit=…&board_id=…` from the durable cursor,
+  opens SSE, then pages once more to close the feed↔live handoff race
+  (`docs/events/integration.md:290-329`). The `deferCatchUp` and
+  `initialSseCursor` seams in `BoardDeps` keep this out of unit tests.
+  `: dropped, reconnect` comment lines are now ignored (regression test).
+- **CLI stale-claim recovery is now flagged incomplete**: when the CLI
+  backend has no `cards release` verb, the sweeper moves the card to
+  `todo` and returns a `note` on `StaleReleaseResult` ("CLI has no
+  release verb; owner left set — /cards connect (HTTP) for full
+  recovery"). The session-start notify counts incomplete recoveries and
+  tells the user the card is still owned and skipped by `take-next`
+  until they switch to the HTTP backend. Tracking:
+  `card_587b2bef…` in the cards board.
+- **`runBatch` calls `take-next` once**: under the cards strict transition
+  filter, `{card:null}` is a definitive result (empty lane OR no
+  from-status can legally reach the target). The previous race-retry
+  was both unnecessary and racy. Single attempt; the empty-lane stop
+  reason still surfaces.
+- **Per-type `work_log` publish audit**: confirmed `RunPublisher` already
+  fetch-then-appends with one CAS retry, ignores `unknown_field`, and
+  continues on transient publish failures (per-type `Set<type_id>`
+  detection, no board-wide flag). No code change; documented for
+  reviewers.
 
+- **Non-blocking `/cards work` (TUI)**: the slash-command path starts the
+  run/batch in the background and returns immediately — pi's input loop is
+  no longer wedged for the duration of a batch (previously `/runners` and
+  all other input silently queued until work finished). A single-flight
+  guard keeps command/tool/board from racing parallel batches; headless
+  modes stay blocking. `--inspect` opens the runners view on start.
+- **Run state on the board (run-log convention)**: every run publishes a
+  durable trail onto the card via the existing contract — a `[pi-run …]`
+  marker grammar in work_log `notes` (start / coarse monotonic phases,
+  throttled by `work.publishFloorMs`, default 20s) and a marker-led terminal
+  comment. Single writer (`src/run-publisher.ts`), per-run serialization,
+  version-conflict retry, publish failures contained (never fail the run).
+  Spec: `docs/run-log.md`; canonical fixtures in `test/fixtures/run-log/`.
+- **Standalone Go inspector (`inspector/`)**: bubbletea TUI + `--dump`
+  headless mode. Trim-proof catch-up seeds from materialized cards
+  (`GET /v1/cards` + comments), then follows SSE only as invalidate/re-seed
+  (event log may be trimmed). Folds marker entries → marker comments → claim
+  heuristics. Built on demand into `~/.cache/pi-cards/inspector/` (Go ≥ 1.26;
+  graceful guidance without it). E2E smoke: `npm run test:e2e`.
+- **`/runners` is now compact text + control verbs** (`cancel <id|all>`,
+  `pause`, `resume`, `steer <id> <msg>`); the interactive overlay is gone —
+  rich viewing belongs to the inspector. `cards-runner` (singular) is now a
+  registered alias instead of silently falling through to the LLM as chat.
+  Finished runs stay listed for the whole session (no more 60s vanish).
+- **Stale-claim sweep**: on session start, cards left `in_progress`/owned by
+  the resolved actor (incl. `actorSuffix`) with no live runner are offered
+  for release. HTTP uses `POST …/release`; CLI falls back to status→`todo`
+  (no release verb; owner may remain — message says so). Board-contract
+  control stays deferred in `docs/control-deferred.md`.
+- **pi typings bumped to 0.81.x** (was 0.80.10, running against pi 0.81.1).
 - **Close-out: per-type `work_log` detection**: `/cards work` used a
   board-wide `some(type has work_log)` flag, so cards whose type lacks
   the field (e.g. `research-goal`, which only has `sources`) still tried
   `append_entry(work_log)` and hard-failed close-out after a successful
   subagent run (`unknown_field`). Detection is now a `Set` of type ids;
   append failures are non-fatal so comment + transition still complete.
-- **Live work activity + `/runners`**: card-work subagents now stream richer
-  progress (tool starts/ends, turns, assistant text) into a multi-line widget
-  above the editor and a one-line footer (`cards · #id phase 1m12s · bash`).
-  New `/runners` overlay (alias `/cards-runners`): list active/recent runs,
-  open detail, cancel (`x`/`X` all), pause/resume between tools
-  (`p`, SIGSTOP/CONT),
-  steer with a prompt (`s`) when the child is RPC-controllable. Subagents
+- **Live work activity**: card-work subagents stream richer progress (tool
+  starts/ends, turns, assistant text) into a multi-line widget above the
+  editor and a one-line footer (`cards · #id phase 1m12s · bash`). Subagents
   prefer `pi --mode rpc` (stdin abort/steer; stdin closed on settle) and fall
-  back to print-json. Batch runs show `1/3` indices. Session shutdown cancels
-  outstanding runners.
+  back to print-json only on genuine mode-unavailability. Batch runs show
+  `1/3` indices. Session shutdown cancels outstanding runners.
 - **`/cards work` feedback**: progress on every stage (list → confirm →
   claim → spawn → close-out) via footer status + throttled toasts; cancel
   and empty-lane paths speak instead of going silent; batch summary always

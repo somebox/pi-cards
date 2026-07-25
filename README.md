@@ -32,8 +32,9 @@ pi install ~/src/pi-cards
   search, context injection, board switching, backend status/re-resolve,
   subagent execution, git persistence. **`/work`** is a short alias for
   `/cards work`.
-- **`/runners`** — live inspector for card-work subagents (list, detail,
-  cancel / pause / resume / steer). Also `/cards-runners`.
+- **`/runners`** — this session's card-work runs as compact text, plus
+  control verbs (cancel / pause / resume / steer). Also `/cards-runners`.
+  Rich live viewing is the standalone inspector (`/cards work --inspect`).
 - **Tools for the agent**: `cards_list`, `cards_get`, `cards_search`,
   `cards_create`, `cards_update`, `cards_comment`, `cards_append_entry`,
   `cards_claim`, `cards_release`, `cards_take_next`, `cards_work`, plus typed
@@ -45,9 +46,7 @@ pi install ~/src/pi-cards
 ## Backends
 
 The extension picks one backend per session (see `/cards connect`):
-
-| | HTTP (preferred) | CLI (serverless) |
-|---|---|---|
+| Live board refresh | SSE with `Last-Event-ID` resume + paged `/v1/events` catch-up on (re)connect; `: dropped, reconnect` reconnects automatically | manual (`r` key) |
 | When | `CARDS_URL`/config `url` set, or a matching server answers at `http://127.0.0.1:8787` | otherwise |
 | Live board refresh | SSE with `Last-Event-ID` resume | manual (`r` key) |
 | `cards_release` | works | `unsupported_backend` (no CLI verb) |
@@ -75,6 +74,7 @@ See `examples/cards.json`.
 | `work.batchLimit` | `3` | Max cards per `/cards work --todo` run |
 | `work.autoDone` | `false` | Allow `review→done` when the card has an Acceptance section |
 | `work.timeoutMs` | `1200000` (20m) | Kill a stuck subagent after N ms (`0` = no timeout) |
+| `work.publishFloorMs` | `20000` (20s) | Min ms between non-terminal run-progress publishes to the card |
 
 ## Write honesty
 
@@ -107,31 +107,70 @@ same key) before surfacing the structured error verbatim (including
 /cards work --todo [--limit N] [--status S]  # drain a lane (confirm in TUI)
 /work --todo                                 # alias
 /cards work --todo --yes                     # required outside the TUI
+/cards work --todo --inspect                 # start + open the runners view
 ```
 
 Feedback contract:
 
+- **Started** → in the TUI the command returns immediately (`… started —
+  /runners to watch`); the run continues in the background so the editor and
+  other commands stay usable. A second `/cards work` while one is running
+  reports the active run instead of racing it. Headless modes (print/json)
+  stay blocking.
 - **Cancel** the confirm dialog → explicit `work --todo cancelled` (not silence).
 - **Empty lane** → warning naming the board/status and pointing at `/cards`.
 - **In flight** → multi-line widget (`cards work · N running`) with per-card
-  phase/tool crumbs + footer `cards · #id thinking 0m42s · bash`; open
-  `/runners` for the interactive list (j/k, enter detail, x cancel, p pause,
-  s steer).
-- **Done / failed** → transcript summary plus a toast; widget clears after a
-  short recent window; footer restores to the idle `cards · …` line. Failures
-  keep the structured `code: message` form.
+  phase/tool crumbs + footer `cards · #id thinking 0m42s · bash`; `/runners`
+  lists this session's runs and accepts control verbs. The run also leaves a
+  trail on the card itself — work_log entries + a terminal comment any board
+  client can read; see [docs/run-log.md](docs/run-log.md).
+- **Done / failed** → transcript summary plus a toast; finished runs stay
+  listed in `/runners` for the rest of the session; footer restores to the
+  idle `cards · …` line. Failures keep the structured `code: message` form.
+- **Crashed session** → on next start, pi-cards detects claims stranded
+  `in_progress` with no live runner and offers to release them back to todo.
 
-### `/runners` cheatsheet
+### Observing runs
 
-```text
-/runners                 # TUI overlay (or text dump outside TUI)
-j/k  enter               # move / open detail
-x / c                    # cancel selected
-X                        # cancel all
-p                        # pause / resume between tools (SIGSTOP)
-s                        # steer prompt (RPC children only)
-q / esc                  # close (detail → list → quit)
-```
+Two complementary surfaces, split by concern:
+
+- **Stale claim recovery** → at session start, cards left in_progress with
+  no live runner are offered for release. In HTTP mode the owner is
+  cleared. In CLI mode the card is moved to `todo` and the notify
+  reports `recovery INCOMPLETE — owner still set; take-next will skip
+  until /cards connect to HTTP` (until the `cards release` verb lands in
+  the cards CLI).
+- **`/runners`** — compact text: what *this pi session* is running, plus
+  control verbs over the local subagents:
+
+  ```text
+  /runners                     # list runs (this session)
+  /runners cancel <id|all>     # cancel (RPC abort, then SIGTERM)
+  /runners pause <id>          # SIGSTOP between tools
+  /runners resume <id>         # SIGCONT
+  /runners steer <id> <msg>    # steer an RPC child
+  ```
+
+- **The standalone inspector** (`inspector/`, Go + bubbletea) — rich live
+  view of runs from *any* process, folded from the cards HTTP/SSE contract
+  (work_log markers, comments, status transitions — see
+  [docs/run-log.md](docs/run-log.md)). Open it with
+  `/cards work --inspect` (tmux split / `$TERMINAL`, else it prints the
+  command), or directly:
+
+  ```text
+  pi-cards-inspector --url http://127.0.0.1:8787 [--board B] [--actor A] [--dump]
+  ```
+
+  Built on demand (once per source change, cached under
+  `~/.cache/pi-cards/inspector/`); needs a Go ≥ 1.26 toolchain — without
+  one, `--inspect` degrades to the text summary and prints the build
+  command. Run history survives pi restarts because the card, not the pi
+  process, is the source of truth.
+
+Control (cancel/pause/steer) is deliberately process-local for now; moving
+it onto the board contract is a recorded follow-up
+([docs/control-deferred.md](docs/control-deferred.md)).
 
 ## Dogfood transcript (verified 2026-07-18)
 
@@ -154,6 +193,9 @@ A trivial probe card was claimed, worked by a subagent, and closed out
 npm install
 npm run typecheck   # tsc --noEmit
 npm test            # node --test
+npm run test:go     # inspector unit tests
+npm run test:e2e    # inspector + real `cards serve` (needs `cards` on PATH)
+npm run test:all    # typecheck + all of the above
 ```
 
 Tests use a fixture workspace under `test/fixtures/workspace/` (definitions

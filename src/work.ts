@@ -4,11 +4,14 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Card, CardsClient } from "./client.ts";
+import { CardsError } from "./client.ts";
 import type { CardsConfig } from "./config.ts";
 import { formatError } from "./format.ts";
 import { shortId, type SessionState } from "./session.ts";
 import { runners } from "./runner-registry.ts";
-import { formatDuration } from "./runner-types.ts";
+import { formatDuration, type SpawnProgress } from "./runner-types.ts";
+import { mintRunId } from "./run-log.ts";
+import { RunPublisher } from "./run-publisher.ts";
 import { spawnSubagent, type SubagentOptions, type SubagentResult } from "./subagent.ts";
 
 const execFileP = promisify(execFile);
@@ -43,6 +46,37 @@ export interface RunOptions {
   /** 1-based index inside a --todo batch (for status UI). */
   batchIndex?: number;
   batchTotal?: number;
+}
+
+/**
+ * Map raw subagent progress onto the coarse board-published run phases
+ * (planning → editing → testing → summarizing). Monotonic by rank so the
+ * thinking↔tool ping-pong of an agent loop doesn't oscillate the trail;
+ * "testing" is a best-effort heuristic on the tool line. Pure, for tests.
+ */
+const RUN_PHASE_RANK: Record<string, number> = {
+  planning: 0,
+  editing: 1,
+  testing: 2,
+  summarizing: 3,
+};
+
+export function coarseRunPhase(
+  p: Pick<SpawnProgress, "phase" | "toolName"> & { toolText?: string },
+  prev: string | null,
+): string | null {
+  let candidate: string | null = null;
+  if (p.phase === "responding") candidate = "summarizing";
+  else if (p.phase === "tool") {
+    candidate = /\b(go test|npm (?:run )?test|pytest|cargo test|node --test|vitest|jest)\b/.test(
+      p.toolText ?? "",
+    )
+      ? "testing"
+      : "editing";
+  } else if (p.phase === "thinking" || p.phase === "spawning") candidate = "planning";
+  if (candidate === null) return null;
+  const prevRank = prev ? (RUN_PHASE_RANK[prev] ?? -1) : -1;
+  return RUN_PHASE_RANK[candidate]! > prevRank ? candidate : null;
 }
 
 export interface RunResult {
@@ -176,6 +210,12 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
   let runnerFinished = false;
   let claimedCardId: string | undefined;
   let releaseOnCloseoutError = false;
+  // Board-published run trail (P1): minted at claim, single writer for the
+  // run's work_log entries + terminal comment. Progress-write failures are
+  // collected, never thrown into the run.
+  let publisher: RunPublisher | null = null;
+  const publishErrors: string[] = [];
+  let bestHead = "unknown";
   const finishRunner = (result: {
     ok: boolean;
     error?: string;
@@ -219,6 +259,30 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
       session.dirty = true;
     }
     claimedCardId = current.id;
+    bestHead = headAtClaim ?? "unknown";
+
+    // Run trail starts at claim — visible to any board client before the
+    // subagent even spawns.
+    const boardRunId = mintRunId();
+    publisher = new RunPublisher({
+      client,
+      cardId: current.id,
+      runId: boardRunId,
+      actor: session.actor,
+      hasWorkLog: deps.workLogTypes.has(current.type_id),
+      commitHash: () => bestHead,
+      dateNow: now,
+      floorMs: deps.cfg.work?.publishFloorMs,
+      onError: (err) => {
+        publishErrors.push(formatError(err));
+        deps.onUpdate?.(`progress publish failed (run continues): ${formatError(err)}`);
+      },
+    });
+    publisher.start(
+      opts.batchIndex != null
+        ? `claimed by ${session.actor}, batch ${opts.batchIndex}/${opts.batchTotal}`
+        : `claimed by ${session.actor}`,
+    );
 
     // One-hop link titles (best effort).
     const linkTitles = new Map<string, string>();
@@ -242,6 +306,7 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
     const activeRunId = runners.start({
       cardId: current.id,
       title: current.title,
+      runId: boardRunId,
       batchIndex: opts.batchIndex,
       batchTotal: opts.batchTotal,
       controllable: false,
@@ -255,6 +320,7 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
     runners.setStage(activeRunId, "spawn", "spawning", `spawning subagent${timeoutHint}`);
 
     let cancelled = false;
+    let publishedCoarsePhase: string | null = null;
     let result: SubagentResult;
     try {
       result = await deps.spawn({
@@ -285,6 +351,14 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
         },
         onUpdate: (p) => {
           runners.applyProgress(activeRunId, p);
+          const next = coarseRunPhase(
+            { phase: p.phase, toolName: p.toolName, toolText: p.event?.text ?? p.toolName },
+            publishedCoarsePhase,
+          );
+          if (next) {
+            publishedCoarsePhase = next;
+            publisher?.phase(next);
+          }
           if (!deps.onUpdate) return;
           const dur = formatDuration(Date.now() - started);
           const tool = p.toolName ? ` · ${p.toolName}` : "";
@@ -321,52 +395,39 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
     );
     const decision = closeoutDecision(ok, current, deps.transitions, deps.cfg, opts);
     releaseOnCloseoutError = decision.release;
-    let latest = await client.getCard(current.id);
 
-    // Work log entry only when THIS card's type declares work_log (board-wide
-    // some() was wrong: research-goal/infra-task lack the field and 422).
-    if (deps.workLogTypes.has(current.type_id)) {
-      const headAfter = (await gitHead(deps.exec, deps.cwd)) ?? headAtClaim ?? "unknown";
-      try {
-        await client.appendEntry(
-          current.id,
-          "work_log",
-          {
-            author: session.actor,
-            commit_hash: headAfter,
-            notes: out.summary || (ok ? "completed" : "failed"),
-            timestamp: now().toISOString(),
-          },
-          latest.version,
-        );
-        out.workLogAppended = true;
-        latest = await client.getCard(current.id);
-      } catch (err) {
-        // Don't abort comment/transition for a bookkeeping miss — surface it.
-        const detail = formatError(err);
-        out.error = out.error ? `${out.error}; work_log: ${detail}` : `work_log: ${detail}`;
-      }
-    }
-
-    // Completion/failure comment with diff stat.
+    // Close-out publishing is the publisher's job — the single writer for
+    // the run's work_log trail and terminal comment (marker first line).
+    bestHead = (await gitHead(deps.exec, deps.cwd)) ?? bestHead;
     const diffstat = headAtClaim ? await gitDiffStat(deps.exec, deps.cwd, headAtClaim) : "";
     const body =
       decision.kind === "success"
         ? `completed by ${session.actor} (subagent run)${diffstat ? `\n\n${diffstat}` : ""}${out.summary ? `\n\n${out.summary}` : ""}`
         : `failed: ${result.error ?? "subagent error"}${out.summary ? `\n\n${out.summary}` : ""}`;
-    await client.addComment(current.id, body);
-    out.commentPosted = true;
+    const markerDetail =
+      decision.kind === "success"
+        ? decision.transition
+          ? `→ ${decision.transition}`
+          : "completed"
+        : (result.error ?? "subagent error").split("\n")[0]!.slice(0, 120);
+    const published = await publisher.finish(ok ? "done" : "failed", markerDetail, body);
+    out.workLogAppended = deps.workLogTypes.has(current.type_id) && published.entryOk;
+    out.commentPosted = published.commentOk;
+    if (publishErrors.length > 0) {
+      const detail = publishErrors.join("; ");
+      out.error = out.error ? `${out.error}; publish: ${detail}` : `publish: ${detail}`;
+    }
 
-    // Transition.
+    // Transition (fresh version — the publisher's writes bumped it).
     if (decision.transition) {
-      latest = await client.getCard(current.id);
+      const latest = await client.getCard(current.id);
       await client.updateCard(current.id, { status: decision.transition }, latest.version);
       out.transition = decision.transition;
     }
 
     // Release on failure unless --keep.
     if (decision.release) {
-      latest = await client.getCard(current.id);
+      const latest = await client.getCard(current.id);
       try {
         await client.release(current.id, latest.version);
         out.released = true;
@@ -395,6 +456,15 @@ export async function runCard(deps: WorkDeps, id: string, opts: RunOptions = {})
     // waiting on an uncaught throw with no status restore.
     const stageError = formatError(err);
     out.error = out.error ? `${out.error}; closeout: ${stageError}` : stageError;
+    // Best-effort terminal marker so the board never shows a run that just
+    // stops mid-trail (publisher may be null if we crashed before claim).
+    void publisher
+      ?.finish(
+        "failed",
+        stageError.split("\n")[0]!.slice(0, 120),
+        `failed: ${stageError.split("\n")[0]!.slice(0, 240)}`,
+      )
+      .catch(() => {});
     if (releaseOnCloseoutError && claimedCardId && !out.released) {
       try {
         const latest = await client.getCard(claimedCardId);
@@ -428,20 +498,20 @@ export async function runBatch(
   deps.onUpdate?.(
     `batch: taking up to ${opts.limit} from ${status}${board ? ` on ${board}` : ""} as ${session.actor}…`,
   );
-
   for (let i = 0; i < opts.limit; i++) {
     deps.onUpdate?.(`take-next ${i + 1}/${opts.limit} from ${status}…`);
-    const take = () =>
-      client.takeNext({
+    // {card:null} is a definitive result under cards c3d8546 — either the
+    // lane is empty OR no type/from-status can legally reach the target
+    // (see service.go:1500-1530). Re-issuing was a race-vs-empty guess
+    // that the new strict transition filter breaks; one call is enough.
+    let next: Card | null;
+    try {
+      next = await client.takeNext({
         assign_to: session.actor,
         status,
         type_id: opts.type_id,
         board_id: board,
       });
-    // {card:null} is race-vs-empty ambiguous — re-issue once (api-surface §11).
-    let next: Card | null;
-    try {
-      next = (await take()) ?? (await take());
     } catch (err) {
       stoppedReason = `take-next failed: ${formatError(err)}`;
       break;
@@ -556,4 +626,62 @@ export async function boardIntrospection(
     transitions: board.transitions ?? {},
     workLogTypes,
   };
+}
+
+/**
+ * Stale-claim sweep (P0.6): cards this actor left claimed by a session that
+ * died mid-run (pi killed → close-out never ran). They sit in_progress and
+ * owned, so /work refuses them and take-next skips them — silently wedging
+ * the lane until someone notices. Detection is pure; release is explicit.
+ */
+export async function findStaleClaims(
+  client: CardsClient,
+  actor: string,
+  liveCardIds: ReadonlySet<string>,
+): Promise<Card[]> {
+  const claimed = await client.listCards({ status: "in_progress", owner: actor, limit: 50 });
+  return claimed.filter((c) => !liveCardIds.has(c.id));
+}
+
+export type StaleReleaseResult = {
+  /** True when ownership was cleared via HTTP release. */
+  clearedOwner: boolean;
+  /** True when only status was patched (CLI fallback — owner may remain set). */
+  statusOnly: boolean;
+  /** Human-readable reason for the UI when recovery is incomplete. */
+  note?: string;
+};
+/**
+ * Release one stale claim back to todo, leaving an audit comment.
+ * HTTP: POST /release (clears owner + status). CLI has no release verb and
+ * `patch --owner ""` is a no-op — fall back to status→todo so the
+ * in_progress lane / WIP is unwedged; ownership may remain until an HTTP
+ * release is available.
+ */
+export async function releaseStaleClaim(
+  client: CardsClient,
+  card: Card,
+): Promise<StaleReleaseResult> {
+  await client.addComment(
+    card.id,
+    "Released stale claim: previous session ended before close-out (no live runner).",
+  );
+  const latest = await client.getCard(card.id);
+  try {
+    await client.release(latest.id, latest.version, "todo");
+    return { clearedOwner: true, statusOnly: false };
+  } catch (err) {
+    if (!(err instanceof CardsError) || err.code !== "unsupported_backend") throw err;
+    await client.updateCard(latest.id, { status: "todo" }, latest.version);
+    await client.addComment(
+      latest.id,
+      "Stale-claim sweep: moved to todo via status patch (CLI has no release verb; " +
+        "owner left set — use HTTP backend /cards connect to clear ownership).",
+    );
+    return {
+      clearedOwner: false,
+      statusOnly: true,
+      note: "CLI has no release verb; owner left set — /cards connect (HTTP) for full recovery",
+    };
+  }
 }

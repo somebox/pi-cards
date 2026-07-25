@@ -7,14 +7,71 @@ import { registerCardsCommand } from "./command.ts";
 import { loadConfig } from "./config.ts";
 import { registerContext, registerMentionAutocomplete } from "./context.ts";
 import { runners } from "./runner-registry.ts";
-import { registerRunnersCommand } from "./runners-ui.ts";
-import { requireClient, resolveSession, session } from "./session.ts";
+import { registerRunnersCommand } from "./runners-cmd.ts";
+import { requireClient, resolveSession, session, shortId } from "./session.ts";
 import { registerSyncHooks } from "./sync-register.ts";
 import { registerReadTools } from "./tools.ts";
 import { registerWriteTools } from "./tools-write.ts";
 import { registerTypedToolsFromWorkspace } from "./tools-typed.ts";
 import { bindWorkUi, idleStatus, registerWorkTool } from "./work-register.ts";
 
+/**
+ * Offer to release claims stranded by a dead session (P0.6). Runs detached
+ * from session_start; every ctx.ui access is guarded because the session can
+ * be replaced while the confirm dialog is up.
+ */
+async function sweepStaleClaims(ctx: {
+  hasUI: boolean;
+  ui: {
+    confirm: (title: string, message: string) => Promise<boolean>;
+    notify: (msg: string, level?: "info" | "warning" | "error") => void;
+  };
+}): Promise<void> {
+  try {
+    const client = requireClient(session);
+    const { findStaleClaims, releaseStaleClaim } = await import("./work.ts");
+    const live = new Set(runners.list().map((r) => r.cardId));
+    const stale = await findStaleClaims(client, session.actor, live);
+    if (stale.length === 0) return;
+    const listing = stale
+      .map((c) => `  ${c.id.replace(/^card_/, "").slice(0, 8)}  ${c.title}`)
+      .join("\n");
+    const ok = await ctx.ui.confirm(
+      `cards: ${stale.length} stale claim(s) from a previous session`,
+      `These cards are in_progress and owned by ${session.actor}, but no runner is alive — ` +
+        `a previous session likely died before close-out. /work refuses them and take-next skips them.\n\n${listing}\n\n` +
+        `Release them back to todo (adds an audit comment)? Cancel keeps them claimed.`,
+    );
+    if (!ok) return;
+    let released = 0;
+    let statusOnly = 0;
+    const incompleteNotes: string[] = [];
+    for (const card of stale) {
+      try {
+        const r = await releaseStaleClaim(client, card);
+        released += 1;
+        if (r.statusOnly) {
+          statusOnly += 1;
+          if (r.note) incompleteNotes.push(`${shortId(card.id)}: ${r.note}`);
+        }
+      } catch {
+        // keep going; report the shortfall below
+      }
+    }
+    const base =
+      released === stale.length
+        ? `cards: released ${released} stale claim(s) to todo`
+        : `cards: released ${released}/${stale.length} stale claim(s) — rerun /cards board to inspect the rest`;
+    const note =
+      statusOnly > 0
+        ? `${base} (${statusOnly} recovery INCOMPLETE — owner still set; take-next will skip until /cards connect to HTTP)${incompleteNotes.length > 0 ? `\n  - ${incompleteNotes.join("\n  - ")}` : ""}`
+        : base;
+    ctx.ui.notify(note, released === stale.length && statusOnly === 0 ? "info" : "warning");
+  } catch {
+    // Sweep is best-effort: a dead ctx (session replaced) or an offline
+    // backend must never break session start.
+  }
+}
 export default function (pi: ExtensionAPI) {
   registerReadTools(pi, session);
   registerWriteTools(pi, session);
@@ -41,6 +98,9 @@ export default function (pi: ExtensionAPI) {
         bindWorkUi(ctx);
         ctx.ui.setStatus("cards", idleStatus(session));
         registerMentionAutocomplete(ctx, session);
+        // Stale-claim sweep: fire-and-forget so session start never blocks on
+        // a dialog; the confirm inside is the user-visible gate.
+        void sweepStaleClaims(ctx);
       }
     } catch (err) {
       if (ctx.hasUI) {

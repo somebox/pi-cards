@@ -36,10 +36,13 @@ interface BoardDeps {
   client: CardsClient;
   boardId: string;
   boardName: string;
+  /** Optional override for the durable SSE cursor (test seam). */
+  initialSseCursor?: number;
+  /** Skip the /v1/events catch-up + post-SSE reconcile (test / serverless). */
+  deferCatchUp?: boolean;
   transitions: Record<string, string[]>;
   done: (action: BoardAction | null) => void;
 }
-
 function paletteFrom(theme: Theme): Palette {
   return {
     accent: (s) => theme.fg("accent", s),
@@ -66,16 +69,23 @@ export class CardsBoardComponent {
   private disposed = false;
   private columns: string[] = [];
   private lastWidth = 80;
+  /**
+   * Most recent durable SSE id the component has observed (or been told to
+   * start from). Persisted so a reconnect sends Last-Event-ID, and so the
+   * paged /v1/events catch-up has a starting cursor.
+   */
+  private durableSseCursor?: number;
 
   constructor(deps: BoardDeps, theme: Theme, invalidateFn: () => void) {
     this.deps = deps;
     this.theme = theme;
     this.invalidateFn = invalidateFn;
     this.p = paletteFrom(theme);
+    this.durableSseCursor = deps.initialSseCursor;
     this.model.refreshHint = deps.session.mode === "http" ? "sse" : "manual";
     this.model.detailPageSize = MAX_DETAIL_ROWS;
     void this.reload();
-    this.startSse();
+    if (!deps.deferCatchUp) this.catchUpThenStream();
   }
 
   invalidate(): void {
@@ -109,37 +119,97 @@ export class CardsBoardComponent {
     if (!this.disposed) this.invalidate();
   }
 
-  private startSse(): void {
+  /**
+   * Durable live-refresh sequence (cards c3d8546):
+   *  1. page /v1/events from the durable cursor → reload any affected lanes
+   *  2. open SSE (Last-Event-ID from the cursor)
+   *  3. once SSE is open, page /v1/events ONCE more from the cursor we
+   *     just observed on the wire, to close the feed↔live handoff race
+   *     (docs/events/integration.md:290-329).
+   *
+   * If SSE dies, the user can press 'r' to reload. The retry-with-
+   * Last-Event-ID path lives in reconnectSse below (best-effort, 2 retries).
+   */
+  private catchUpThenStream(): void {
     if (this.deps.session.mode !== "http" || !this.deps.session.url) return;
-    const url = `${this.deps.session.url}/v1/events/stream?board_id=${encodeURIComponent(this.deps.boardId)}`;
-    const connect = (lastEventId?: string, retriesLeft = 2): void => {
-      if (this.disposed) return;
-      this.sse = new SseStream({
-        url,
-        lastEventId,
-        onEvent: () => {
-          const now = Date.now();
-          if (now - this.lastReload < 400) return; // debounce bursts
-          this.lastReload = now;
-          void this.reload();
-        },
-        onEnd: () => {
+    const url = this.deps.session.url;
+    const boardId = this.deps.boardId;
+    const actor = this.deps.session.actor;
+    void (async () => {
+      try {
+        const { pageAllEvents } = await import("./events-feed.ts");
+        for await (const ev of pageAllEvents({ baseUrl: url, since: this.durableSseCursor, boardId, actor })) {
           if (this.disposed) return;
-          const resume = this.sse?.lastEventId;
-          if (retriesLeft > 0) {
-            setTimeout(() => connect(resume, retriesLeft - 1), 1000);
-          } else {
-            this.model.refreshHint = "manual";
-            this.model.say("SSE offline — press r to refresh");
-            this.invalidate();
-          }
-        },
-      });
-      this.sse.start();
-    };
-    connect();
+          this.durableSseCursor = Math.max(this.durableSseCursor ?? 0, ev.id);
+        }
+        await this.reload();
+      } catch (err) {
+        if (this.disposed) return;
+        this.model.say(`event-feed catch-up failed: ${(err as Error).message}`);
+        this.invalidate();
+      }
+      if (this.disposed) return;
+      this.openSse();
+      // Post-SSE reconcile: the server may have written a fact between
+      // our last catch-up and the moment SSE opened. Page once more from
+      // the latest durable id we have (pageAllEvents no-ops if the
+      // server has nothing past the cursor).
+      try {
+        const { pageAllEvents } = await import("./events-feed.ts");
+        for await (const ev of pageAllEvents({ baseUrl: url, since: this.durableSseCursor, boardId, actor })) {
+          if (this.disposed) return;
+          this.durableSseCursor = Math.max(this.durableSseCursor ?? 0, ev.id);
+        }
+        await this.reload();
+      } catch {
+        // Post-SSE reconcile is best-effort; the live stream will pick
+        // up future facts regardless. Don't surface this in the UI.
+      }
+    })();
   }
 
+  private openSse(): void {
+    if (this.disposed) return;
+    if (this.deps.session.mode !== "http" || !this.deps.session.url) return;
+    const url = `${this.deps.session.url}/v1/events/stream?board_id=${encodeURIComponent(this.deps.boardId)}`;
+    const cursor = this.durableSseCursor !== undefined ? String(this.durableSseCursor) : undefined;
+    this.sse = new SseStream({
+      url,
+      lastEventId: cursor,
+      onEvent: (e) => {
+        // SseStream already filters id-less frames; we just take the
+        // highest durable id we've seen on the wire.
+        if (e.id !== undefined && e.id !== "") {
+          const n = Number(e.id);
+          if (Number.isFinite(n) && n > (this.durableSseCursor ?? 0)) this.durableSseCursor = n;
+        }
+        const now = Date.now();
+        if (now - this.lastReload < 400) return; // debounce bursts
+        this.lastReload = now;
+        void this.reload();
+      },
+      onEnd: () => {
+        if (this.disposed) return;
+        this.reconnectSse(2);
+      },
+    });
+    this.sse.start();
+  }
+
+  private reconnectSse(retriesLeft: number): void {
+    if (this.disposed) return;
+    if (retriesLeft <= 0) {
+      this.model.refreshHint = "manual";
+      this.model.say("SSE offline — press r to refresh");
+      this.invalidate();
+      return;
+    }
+    setTimeout(() => {
+      if (this.disposed) return;
+      // Open again with the durable cursor (it survives the drop frame).
+      this.openSse();
+    }, 1000);
+  }
   // ---------- async actions (fire-and-forget from handleInput) ----------
 
   private async statusMove(): Promise<void> {

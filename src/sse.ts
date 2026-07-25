@@ -1,6 +1,12 @@
 // Minimal SSE client for /v1/events/stream (HTTP mode only, spec §5.1).
 // Wire format (internal/httpapi/sse.go): "id: <n>\nevent: <type>\ndata: <json>\n\n".
 // Resume: Last-Event-ID header with the last numeric id.
+//
+// Ephemeral events deliberately omit the "id:" field (cards commit 7cd5bd1,
+// see internal/httpapi/sse.go writeSSEEvent) so they don't reset the
+// listener's last durable cursor. We only advance lastEventId when a frame
+// carries a non-empty id — otherwise a reconnect would omit Last-Event-ID
+// and silently skip catch-up.
 export interface SseEvent {
   id?: string;
   event?: string;
@@ -9,7 +15,10 @@ export interface SseEvent {
 
 /**
  * Parse complete SSE frames off a buffer; returns the events and the
- * unparsed remainder (partial trailing frame).
+ * unparsed remainder (partial trailing frame). Comment lines (":" prefix,
+ * e.g. ": keepalive", ": dropped, reconnect") carry no field and are
+ * ignored per the SSE spec; the cards server uses them for liveness and
+ * slow-consumer signaling.
  */
 export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: string } {
   const events: SseEvent[] = [];
@@ -21,13 +30,20 @@ export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: strin
     rest = rest.slice(idx + 2);
     const ev: SseEvent = {};
     for (const line of frame.split("\n")) {
+      if (line.startsWith(":")) continue;
       const colon = line.indexOf(":");
       if (colon === -1) continue;
       const field = line.slice(0, colon);
       const value = line.slice(colon + 1).replace(/^ /, "");
-      if (field === "id") ev.id = value;
-      else if (field === "event") ev.event = value;
-      else if (field === "data") ev.data = ev.data === undefined ? value : `${ev.data}\n${value}`;
+      if (field === "id") {
+        // Ephemeral events may carry "id:" with an empty value; treat that
+        // as "no id" so the cursor isn't blanked.
+        if (value !== "") ev.id = value;
+      } else if (field === "event") {
+        ev.event = value;
+      } else if (field === "data") {
+        ev.data = ev.data === undefined ? value : `${ev.data}\n${value}`;
+      }
     }
     if (ev.id !== undefined || ev.event !== undefined || ev.data !== undefined) {
       events.push(ev);
@@ -90,7 +106,10 @@ export class SseStream {
       const { events, rest } = parseSseChunk(buffer);
       buffer = rest;
       for (const ev of events) {
-        if (ev.id !== undefined) this.lastId = ev.id;
+        // Only advance the cursor when the frame carries a non-empty id.
+        // Ephemeral events deliberately omit the id; overwriting with
+        // undefined or "" would break resume on reconnect.
+        if (ev.id !== undefined && ev.id !== "") this.lastId = ev.id;
         this.opts.onEvent(ev);
       }
     }

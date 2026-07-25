@@ -172,7 +172,7 @@ test("hasAcceptanceCriteria + buildPrompt sections", () => {
 
 // ---------- orchestration ----------
 
-test("runCard success: claim(in_progress) → spawn → worklog(UTC) → comment → review", async () => {
+test("runCard success: claim(in_progress) → start entry → terminal entry → comment → review", async () => {
   const client = new FakeClient(card());
   const r = await runCard(deps(client, SUCCESS), client.state.id);
   assert.equal(r.ok, true);
@@ -180,9 +180,20 @@ test("runCard success: claim(in_progress) → spawn → worklog(UTC) → comment
   assert.equal(r.workLogAppended, true);
   assert.equal(r.commentPosted, true);
   assert.deepEqual(client.log.slice(0, 1), ["claim:in_progress"]);
-  const append = client.log.find((l) => l.startsWith("append:work_log:"));
-  assert.ok(append?.includes("pi:2026-07-18T16:00:00.000Z"), `UTC ISO timestamp: ${append}`);
-  assert.ok(client.log.includes("update:review"));
+  // Run trail (P1): a start entry at claim and a terminal entry at closeout,
+  // both marker-first in notes, both stamped with the injected UTC clock.
+  const appends = client.log.filter((l) => l.startsWith("append:work_log:"));
+  assert.equal(appends.length, 2, `start + terminal entries: ${appends.join(" | ")}`);
+  for (const a of appends) {
+    assert.ok(a.includes("pi:2026-07-18T16:00:00.000Z"), `UTC ISO timestamp: ${a}`);
+  }
+  const comment = client.log.find((l) => l.startsWith("comment:"));
+  assert.match(comment ?? "", /^comment:\[pi-run pr_[0-9a-z]+_[0-9a-f]{8} done\]/, "marker-led comment");
+  // Ordering: terminal comment lands before the review transition.
+  assert.ok(
+    client.log.findIndex((l) => l.startsWith("comment:")) < client.log.indexOf("update:review"),
+    `comment precedes transition: ${client.log.join(" | ")}`,
+  );
   assert.equal(client.state.owner, "pi");
 });
 
@@ -233,17 +244,22 @@ test("runCard keeps runner active through closeout", async () => {
   assert.equal(runners.list().find((run) => run.cardId === c.id)?.phase, "done");
 });
 
-test("runCard marks runner failed when closeout throws", async () => {
+test("runCard contains comment failure: run still ok, publish error surfaced", async () => {
+  // P1 single-writer contract: a bookkeeping write failing must not fail the
+  // run (mirrors the work_log-append sibling test). The publish error is
+  // surfaced on the result and commentPosted stays false.
   const c = card({ id: "card_55555555555555555555555555555555" });
   const client = new FakeClient(c);
   client.addComment = async () => {
     throw new Error("comment backend unavailable");
   };
   const r = await runCard(deps(client, SUCCESS), c.id);
-  assert.equal(r.ok, false);
-  assert.equal(r.stage, "closeout");
-  assert.match(r.error ?? "", /comment backend unavailable/);
-  assert.equal(runners.list().find((run) => run.cardId === c.id)?.phase, "failed");
+  assert.equal(r.ok, true, "subagent succeeded; bookkeeping miss is contained");
+  assert.equal(r.commentPosted, false);
+  assert.equal(r.workLogAppended, true, "work_log trail still landed");
+  assert.match(r.error ?? "", /publish:.*comment backend unavailable/);
+  assert.ok(client.log.includes("update:review"), "transition still applies");
+  assert.equal(runners.list().find((run) => run.cardId === c.id)?.phase, "done");
 });
 
 test("runCard releases a failed run when failure closeout throws", async () => {
@@ -278,7 +294,10 @@ test("runCard failure: failure comment + release, no transition", async () => {
   assert.equal(r.ok, false);
   assert.equal(r.transition, undefined);
   assert.equal(r.released, true);
-  assert.ok(client.log.some((l) => l.startsWith("comment:failed:")));
+  assert.ok(
+    client.log.some((l) => /^comment:\[pi-run pr_[0-9a-z]+_[0-9a-f]{8} failed\]/.test(l)),
+    `failure comment is marker-led: ${client.log.filter((l) => l.startsWith("comment:")).join(" | ")}`,
+  );
   assert.ok(!client.log.includes("update:review"));
 });
 
@@ -312,13 +331,21 @@ test("runBatch: limit + failure stop + handoff comment", async () => {
   );
 });
 
-test("runBatch: empty lane after re-issue stops cleanly", async () => {
+test("runBatch: empty lane stops cleanly with a single take-next call", async () => {
+  // cards c3d8546: {card:null} is a definitive result (empty lane OR
+  // no type can legally reach the target — service.go:1500-1530).
+  // Re-issuing was a race-vs-empty guess that the new strict transition
+  // filter breaks; one call is enough.
   const client = new FakeClient(card());
-  client.takeNextQueue = [null, null];
+  client.takeNextQueue = [null];
   const { ran, stoppedReason } = await runBatch(deps(client, SUCCESS), { status: "todo", limit: 3 });
   assert.equal(ran.length, 0);
   assert.match(stoppedReason, /lane "todo" is empty/);
-  assert.equal(client.log.filter((l) => l === "takeNext").length, 2, "re-issued exactly once");
+  assert.equal(
+    client.log.filter((l) => l === "takeNext").length,
+    1,
+    "no race-retry; {card:null} is authoritative",
+  );
 });
 
 test("runBatch: empty-after-some keeps the after-N wording", async () => {
