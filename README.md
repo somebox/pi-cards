@@ -136,8 +136,13 @@ Two complementary surfaces, split by concern:
 
 - **Stale claim recovery** → at session start, cards left in_progress with
   no live runner are offered for release. In HTTP mode the owner is
-  cleared. In CLI mode the card is moved to `todo` and the notify
-  reports `recovery INCOMPLETE — owner still set; take-next will skip
+  cleared via `POST /v1/cards/{id}/release`. In CLI mode the session
+  probes `cards --workspace <dir> release --help`; on a binary built
+  from cards commit 945fc20 or later the owner is cleared in the same
+  mutation (`cards release <id> --version N [--status S]`). On older
+  binaries the card is moved to `todo` and the notify reports
+  `recovery INCOMPLETE — owner still set; take-next will skip until
+  /cards connect to HTTP` or until the binary is upgraded.
   until /cards connect to HTTP` (until the `cards release` verb lands in
   the cards CLI).
 - **`/runners`** — compact text: what *this pi session* is running, plus

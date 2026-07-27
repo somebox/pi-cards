@@ -2,6 +2,18 @@
 
 ## Unreleased
 - **SSE cursor preservation (cards c3d8546)**: ephemeral events that
+- **CLI `cards release` probe + shim (cards 945fc20+)**: the stale-claim
+  sweep now shells out to `cards release <id> --version N [--status S]`
+  when the binary on PATH supports the verb, mirroring the HTTP
+  `/v1/cards/{id}/release` contract. A one-shot probe on session start
+  (`cards --workspace <dir> release --help` → exit 0) caches the
+  verdict on `SessionState.releaseVerb`; the probe bypasses `defaultExec`
+  so native `ENOENT` is preserved and "absent" (no binary on PATH) stays
+  distinct from "unsupported" (older binary, command rejected).
+  `unsupported` and `absent` keep the existing status-only fallback and
+  the "INCOMPLETE / owner left set" warning; `supported` clears the
+  owner in the same mutation. New `src/cli-capability.ts`; HTTP path
+  unchanged.
   deliberately omit the SSE `id:` field (cards commit 7cd5bd1) no longer
   reset the listener's last durable cursor. `src/sse.ts` only advances
   `lastEventId` when a frame carries a non-empty id, so reconnects send

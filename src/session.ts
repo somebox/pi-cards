@@ -20,6 +20,11 @@ export class SessionState {
   /** Set by any successful mutation; consumed by autoExport:"idle". */
   dirty = false;
   /** Card claimed by this session (for interim worklog-on-turn). */
+  /** Result of the one-shot `cards release --help` probe (cards c3d8546+).
+   *  Undefined = not yet probed; resolve to the cached value before any
+   *  release call. HTTP sessions should skip the probe (HTTP /release works
+   *  regardless of binary version). */
+  releaseVerb?: "supported" | "unsupported" | "absent";
   activeWorkCard?: string;
   /** Last git HEAD seen by the turn-end interim worklog. */
   lastSeenHead?: string;

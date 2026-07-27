@@ -655,33 +655,58 @@ export type StaleReleaseResult = {
  * Release one stale claim back to todo, leaving an audit comment.
  * HTTP: POST /release (clears owner + status). CLI has no release verb and
  * `patch --owner ""` is a no-op — fall back to status→todo so the
- * in_progress lane / WIP is unwedged; ownership may remain until an HTTP
- * release is available.
+/**
+ * Release one stale claim back to todo, leaving an audit comment.
+ * HTTP: POST /release (clears owner + status). CLI: with the cards
+ * `release` verb (945fc20+) we shell out directly with the same args;
+ * on an older CLI binary we fall back to status→todo so the in_progress
+ * lane / WIP is unwedged; ownership may remain until an HTTP release is
+ * available. The CLI probe (`probeReleaseVerb`) is bypassed when
+ * `session.releaseVerb` is already cached.
  */
 export async function releaseStaleClaim(
   client: CardsClient,
   card: Card,
+  session?: SessionState,
+  workspaceDir?: string,
 ): Promise<StaleReleaseResult> {
   await client.addComment(
     card.id,
     "Released stale claim: previous session ended before close-out (no live runner).",
   );
   const latest = await client.getCard(card.id);
-  try {
-    await client.release(latest.id, latest.version, "todo");
-    return { clearedOwner: true, statusOnly: false };
-  } catch (err) {
-    if (!(err instanceof CardsError) || err.code !== "unsupported_backend") throw err;
-    await client.updateCard(latest.id, { status: "todo" }, latest.version);
-    await client.addComment(
-      latest.id,
-      "Stale-claim sweep: moved to todo via status patch (CLI has no release verb; " +
-        "owner left set — use HTTP backend /cards connect to clear ownership).",
-    );
-    return {
-      clearedOwner: false,
-      statusOnly: true,
-      note: "CLI has no release verb; owner left set — /cards connect (HTTP) for full recovery",
-    };
+  // HTTP path: the contract already supports release; no probe needed.
+  if (client.mode === "http") {
+    try {
+      await client.release(latest.id, latest.version, "todo");
+      return { clearedOwner: true, statusOnly: false };
+    } catch (err) {
+      // HTTP release failure isn't recoverable via a status patch; surface
+      // the error to the caller. The original cards response said take-next
+      // only selects Unowned:true, so the card stays unavailable either way.
+      throw err;
+    }
   }
+  // CLI path: gate on the cached probe. If the binary supports `release`,
+  // shell out directly with the same args; otherwise keep the status-only
+  // fallback (the in_progress lane is unwedged; ownership remains set).
+  if (session?.releaseVerb === "supported") {
+    const { execReleaseViaCli } = await import("./cli-capability.ts");
+    const ok = await execReleaseViaCli(workspaceDir ?? "", latest.id, latest.version, "todo");
+    if (ok) return { clearedOwner: true, statusOnly: false };
+    // exec failed at the OS level (binary on PATH vanished mid-session?);
+    // fall through to the status patch.
+  }
+  await client.updateCard(latest.id, { status: "todo" }, latest.version);
+  await client.addComment(
+    latest.id,
+    "Stale-claim sweep: moved to todo via status patch (CLI has no release verb; " +
+      "owner left set — use HTTP backend /cards connect to clear ownership).",
+  );
+  return {
+    clearedOwner: false,
+    statusOnly: true,
+    note: "CLI has no release verb; owner left set — /cards connect (HTTP) for full recovery",
+  };
+
 }

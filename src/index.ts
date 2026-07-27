@@ -48,7 +48,7 @@ async function sweepStaleClaims(ctx: {
     const incompleteNotes: string[] = [];
     for (const card of stale) {
       try {
-        const r = await releaseStaleClaim(client, card);
+        const r = await releaseStaleClaim(client, card, session, session.workspaceDir);
         released += 1;
         if (r.statusOnly) {
           statusOnly += 1;
@@ -85,6 +85,20 @@ export default function (pi: ExtensionAPI) {
     try {
       const cfg = loadConfig(ctx.cwd);
       await resolveSession(session, ctx.cwd, cfg);
+      // Probe the CLI `release` verb (cards 945fc20+) once per session, so
+      // the stale-claim sweep can use it when supported. The probe only
+      // runs in CLI mode (HTTP /release works regardless of binary ver);
+      // it is fire-and-forget so session start is never blocked.
+      if (session.mode === "cli" && session.workspaceDir) {
+        const { probeReleaseVerb } = await import("./cli-capability.ts");
+        void probeReleaseVerb(session.workspaceDir)
+          .then((r) => {
+            session.releaseVerb = r;
+          })
+          .catch(() => {
+            session.releaseVerb = "unsupported";
+          });
+      }
       // Best-effort short-id cache warm + typed per-type tools.
       try {
         const client = requireClient(session);
@@ -109,15 +123,6 @@ export default function (pi: ExtensionAPI) {
           "warning",
         );
       }
-    }
-  });
-
-  pi.on("session_shutdown", async (_event, ctx) => {
-    runners.cancelAll();
-    runners.setUiBridge(undefined);
-    if (ctx.hasUI) {
-      ctx.ui.setWidget?.("cards-work", undefined);
-      ctx.ui.setStatus("cards", undefined);
     }
   });
 }
