@@ -1,12 +1,12 @@
 # pi-cards
 
-Pi agent extension for the [Cards](https://github.com/somebox/cards) workspace
-system: view the board in a pi session, use cards as discussion context, and
-let agents claim and execute cards — over the same versioned HTTP/CLI
-contracts as every other Cards client.
+Pi extension for the [Cards](https://github.com/somebox/cards) workspace system.
+View the board in a pi session, use cards as context, and let agents claim and
+run work against them.
 
-Design spec:
-[`docs/design/pi-extension.md`](https://github.com/somebox/cards/blob/main/docs/design/pi-extension.md).
+Design notes:
+[`docs/design/pi-extension.md`](https://github.com/somebox/cards/blob/main/docs/design/pi-extension.md)
+in the cards repo.
 
 ## Install
 
@@ -14,183 +14,153 @@ Design spec:
 pi install git:github.com/somebox/pi-cards
 ```
 
-For development, install from a local checkout:
+Local checkout:
 
 ```console
 pi install ~/src/pi-cards
 ```
 
-## What you get
+## Features
 
-- **`/cards`** — interactive board (TUI mode: lanes as tabs, full-width card
-  list with short ids, `h/l/j/k` nav, `enter` detail, `/` filter, `s` status
-  move through declared transitions (`1-9` in the picker), `o` owner,
-  `m` claim/release, `c` comment, `n` new card, `e` edit description,
-  `w` work a card, `g` export to git, `?` help, `esc`/`q` quit).
-  In rpc/print/json modes, the same command prints a text board.
-- **`/cards show|search|use|board|connect|work|export`** — card detail, FTS
-  search, context injection, board switching, backend status/re-resolve,
-  subagent execution, git persistence. **`/work`** is a short alias for
-  `/cards work`.
-- **`/runners`** — this session's card-work runs as compact text, plus
-  control verbs (cancel / pause / resume / steer). Also `/cards-runners`.
-  Rich live viewing is the standalone inspector (`/cards work --inspect`).
-- **Tools for the agent**: `cards_list`, `cards_get`, `cards_search`,
-  `cards_create`, `cards_update`, `cards_comment`, `cards_append_entry`,
-  `cards_claim`, `cards_release`, `cards_take_next`, `cards_work`, plus typed
-  `cards_create_<type>` / `cards_update_<type>` per card type in the
-  workspace (enum fields validated client-side).
-- **`#<short-id>` mentions** — autocomplete and expansion to
-  `[#id "title"]` before the prompt is sent.
+| Surface | What it does |
+|---|---|
+| `/cards` | Interactive board (TUI) or text board (print/json/rpc) |
+| `/cards show\|search\|use\|board\|connect\|work\|export` | Detail, search, context, backend selection, execution, git export |
+| `/work` | Alias for `/cards work` |
+| `/runners` | List and control this session’s card-work runs |
+| Agent tools | `cards_list`, `cards_get`, `cards_search`, create/update/comment/claim/release/take_next/work, plus typed `cards_create_<type>` / `cards_update_<type>` |
+| `#short-id` | Mentions expand to `[#id "title"]` before the prompt is sent |
+
+### Board keys (TUI)
+
+| Key | Action |
+|---|---|
+| `h`/`l` · `j`/`k` | Lane · card |
+| `enter` | Detail |
+| `/` | Filter |
+| `s` | Move status (`1–9` in the picker) |
+| `o` | Set owner |
+| `m` | Claim / release |
+| `c` · `e` · `n` | Comment · edit description · new card |
+| `w` | Work this card |
+| `g` | Export board to git |
+| `?` · `esc`/`q` | Help · quit |
 
 ## Backends
 
-The extension picks one backend per session (see `/cards connect`):
-| Live board refresh | SSE with `Last-Event-ID` resume + paged `/v1/events` catch-up on (re)connect; `: dropped, reconnect` reconnects automatically | manual (`r` key) |
-| When | `CARDS_URL`/config `url` set, or a matching server answers at `http://127.0.0.1:8787` | otherwise |
-| Live board refresh | SSE with `Last-Event-ID` resume | manual (`r` key) |
-| `cards_release` | works | `unsupported_backend` (no CLI verb) |
+One backend is chosen per session (`/cards connect`):
 
-Workspace resolution: config `workspace` → `$CARDS_WORKSPACE` → nearest
-`.cards/` walking up → `$CARDS_HOME`/`~/.cards`. Actor: config `actor` →
-`$CARDS_USER` → `$USER` → workspace `default_user` (optional `actorSuffix`).
+| | HTTP (preferred) | CLI |
+|---|---|---|
+| When | `url` / `$CARDS_URL`, or a server responds on `:8787` for this workspace | otherwise |
+| Live refresh | SSE + event-feed catch-up | manual (`r`) |
+| Release | `POST /v1/cards/{id}/release` | `cards release` when the binary supports it (cards ≥ `945fc20`); otherwise status-only fallback |
+
+**Workspace resolution:** config `workspace` → `$CARDS_WORKSPACE` → nearest
+`.cards/` walking up → `$CARDS_HOME` / `~/.cards`.
+
+**Actor:** config `actor` → `$CARDS_USER` → `$USER` → workspace `default_user`
+(optional `actorSuffix`).
 
 ## Configuration
 
-`.pi/cards.json` (project) and `~/.pi/agent/cards.json` (user); project wins.
-See `examples/cards.json`.
+Project: `.pi/cards.json` · user: `~/.pi/agent/cards.json` (project wins).
+See [`examples/cards.json`](examples/cards.json).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `workspace` | resolution chain | Workspace dir (or project root containing `.cards/`) |
-| `url` | `$CARDS_URL`, else probe :8787 | Force HTTP backend + base URL |
-| `actor` / `actorSuffix` | chain / `""` | Write identity |
-| `board` | workspace default | Board for `/cards` and tool defaults |
-| `autoExport` | `"off"` | `"shutdown"` / `"idle"` git export cadence |
-| `worklogOnTurn` | `false` | Interim work_log entries while a card is claimed |
-| `sync.markdown` | `true` | Also write `backlog.md` (human-readable roadmap) on export |
-| `sync.markdownFile` | `"backlog.md"` | Markdown artifact filename |
-| `sync.markdownCommand` | — | Override generator: `<cmd> <workspace> <out>` runs instead; its output is committed |
-| `work.batchLimit` | `3` | Max cards per `/cards work --todo` run |
-| `work.autoDone` | `false` | Allow `review→done` when the card has an Acceptance section |
-| `work.timeoutMs` | `1200000` (20m) | Kill a stuck subagent after N ms (`0` = no timeout) |
-| `work.publishFloorMs` | `20000` (20s) | Min ms between non-terminal run-progress publishes to the card |
+| `workspace` | resolution chain | Workspace directory |
+| `url` | `$CARDS_URL`, else probe `:8787` | Force HTTP backend |
+| `actor` / `actorSuffix` | resolution chain / `""` | Write identity |
+| `board` | workspace default | Default board |
+| `autoExport` | `"off"` | `"shutdown"` or `"idle"` git export |
+| `worklogOnTurn` | `false` | Interim work_log notes while a card is claimed |
+| `sync.markdown` | `true` | Also write `backlog.md` on export |
+| `sync.markdownFile` | `"backlog.md"` | Markdown filename |
+| `sync.markdownCommand` | — | Custom generator: `<cmd> <workspace> <out>` |
+| `work.batchLimit` | `3` | Max cards per `/cards work --todo` |
+| `work.autoDone` | `false` | Allow `review → done` when the card has an Acceptance section |
+| `work.timeoutMs` | `1200000` (20m) | Subagent timeout (`0` = none) |
+| `work.publishFloorMs` | `20000` (20s) | Min interval between non-terminal progress writes |
 
-## Write honesty
+## Concurrency
 
-Every mutation carries an `Idempotency-Key`; patches require the current
-`version` and retry a `version_conflict` exactly once (re-GET, re-apply,
-same key) before surfacing the structured error verbatim (including
-`valid_options`). `dry_run` is supported on create/update.
+Writes use an `Idempotency-Key`. Patches send the current card `version` and
+retry once on `version_conflict` (re-fetch, same key). Create/update support
+`dry_run`. Errors include the server `code`, `message`, and `valid_options`
+when present.
 
-## Design decisions
-
-- **No loader tool / dynamic tool loading.** Typed tools are
-  `2 × card types + 11` — small enough to keep always-registered. A
-  search-tools loader would add a failure mode for no measurable prompt
-  savings. Revisit if workspaces grow dozens of types.
-- **Subagent = `pi --mode rpc --no-session` subprocess** (falls back to
-  `--mode json -p`), isolated behind one `spawnSubagent()` function (spec
-  open question #3). RPC gives the parent a stdin control channel (abort +
-  steer); pause uses `SIGSTOP`/`SIGCONT`. The child inherits this extension's
-  tools (globally installed, or via `-e` in dev). Default timeout is 20
-  minutes (`work.timeoutMs`). Progress streams into a multi-line widget and
-  the footer; open **`/runners`** to inspect or control live work.
-- **Card bookkeeping is the orchestrator's job.** Subagent prompts forbid
-  card mutations; claim/worklog/comment/transition happen only in the
-  close-out path, with real git hashes and UTC timestamps.
-
-## `/cards work` cheatsheet
+## Working cards
 
 ```text
-/cards work <id> [--force] [--keep]          # one card
-/cards work --todo [--limit N] [--status S]  # drain a lane (confirm in TUI)
-/work --todo                                 # alias
-/cards work --todo --yes                     # required outside the TUI
-/cards work --todo --inspect                 # start + open the runners view
+/cards work <id> [--force] [--keep]
+/cards work --todo [--limit N] [--status S] [--yes] [--inspect]
+/work --todo
 ```
 
-Feedback contract:
+| Flag | Meaning |
+|---|---|
+| `--force` | Take over another owner / re-run a terminal card |
+| `--keep` | Keep the claim on failure |
+| `--todo` | Drain a lane (default `todo`) |
+| `--limit N` | Cap batch size (default `work.batchLimit`) |
+| `--status S` | Lane to drain |
+| `--yes` | Skip confirm outside the TUI (required for batches headless) |
+| `--inspect` | Open the inspector after starting |
 
-- **Started** → in the TUI the command returns immediately (`… started —
-  /runners to watch`); the run continues in the background so the editor and
-  other commands stay usable. A second `/cards work` while one is running
-  reports the active run instead of racing it. Headless modes (print/json)
-  stay blocking.
-- **Cancel** the confirm dialog → explicit `work --todo cancelled` (not silence).
-- **Empty lane** → warning naming the board/status and pointing at `/cards`.
-- **In flight** → multi-line widget (`cards work · N running`) with per-card
-  phase/tool crumbs + footer `cards · #id thinking 0m42s · bash`; `/runners`
-  lists this session's runs and accepts control verbs. The run also leaves a
-  trail on the card itself — work_log entries + a terminal comment any board
-  client can read; see [docs/run-log.md](docs/run-log.md).
-- **Done / failed** → transcript summary plus a toast; finished runs stay
-  listed in `/runners` for the rest of the session; footer restores to the
-  idle `cards · …` line. Failures keep the structured `code: message` form.
-- **Crashed session** → on next start, pi-cards detects claims stranded
-  `in_progress` with no live runner and offers to release them back to todo.
+Behavior:
 
-### Observing runs
+- **TUI:** command returns immediately; the run continues in the background.
+  Watch with `/runners`. A second `/cards work` is refused while one is active.
+- **Headless (print/json/rpc):** blocks until the run finishes.
+- **Empty lane:** names board/status and points at `/cards`.
+- **In flight:** multi-line widget + footer crumbs; progress is also written to
+  the card (work_log markers + terminal comment) — see [docs/run-log.md](docs/run-log.md).
+- **Finished:** transcript summary + toast; runs stay listed in `/runners` for
+  the session.
+- **Crashed session:** next start offers to release stranded `in_progress`
+  claims with no live runner.
 
-Two complementary surfaces, split by concern:
+Close-out is owned by the orchestrator (claim → worklog → comment →
+transition). The subagent is instructed not to mutate the card; timestamps
+and commit hashes come from git/the clock at close-out.
 
-- **Stale claim recovery** → at session start, cards left in_progress with
-  no live runner are offered for release. In HTTP mode the owner is
-  cleared via `POST /v1/cards/{id}/release`. In CLI mode the session
-  probes `cards --workspace <dir> release --help`; on a binary built
-  from cards commit 945fc20 or later the owner is cleared in the same
-  mutation (`cards release <id> --version N [--status S]`). On older
-  binaries the card is moved to `todo` and the notify reports
-  `recovery INCOMPLETE — owner still set; take-next will skip until
-  /cards connect to HTTP` or until the binary is upgraded.
-  until /cards connect to HTTP` (until the `cards release` verb lands in
-  the cards CLI).
-- **`/runners`** — compact text: what *this pi session* is running, plus
-  control verbs over the local subagents:
+### `/runners`
 
-  ```text
-  /runners                     # list runs (this session)
-  /runners cancel <id|all>     # cancel (RPC abort, then SIGTERM)
-  /runners pause <id>          # SIGSTOP between tools
-  /runners resume <id>         # SIGCONT
-  /runners steer <id> <msg>    # steer an RPC child
-  ```
+Runs in **this** pi process:
 
-- **The standalone inspector** (`inspector/`, Go + bubbletea) — rich live
-  view of runs from *any* process, folded from the cards HTTP/SSE contract
-  (work_log markers, comments, status transitions — see
-  [docs/run-log.md](docs/run-log.md)). Open it with
-  `/cards work --inspect` (tmux split / `$TERMINAL`, else it prints the
-  command), or directly:
+```text
+/runners
+/runners cancel <id|all>
+/runners pause <id>
+/runners resume <id>
+/runners steer <id> <message>
+```
 
-  ```text
-  pi-cards-inspector --url http://127.0.0.1:8787 [--board B] [--actor A] [--dump]
-  ```
+Aliases: `/cards-runners`, `/cards-runner`.
 
-  Built on demand (once per source change, cached under
-  `~/.cache/pi-cards/inspector/`); needs a Go ≥ 1.26 toolchain — without
-  one, `--inspect` degrades to the text summary and prints the build
-  command. Run history survives pi restarts because the card, not the pi
-  process, is the source of truth.
+### Inspector
 
-Control (cancel/pause/steer) is deliberately process-local for now; moving
-it onto the board contract is a recorded follow-up
+Standalone Go TUI for live runs across processes, driven by the cards
+HTTP/SSE contract:
+
+```text
+/cards work --inspect
+pi-cards-inspector --url http://127.0.0.1:8787 [--board B] [--actor A] [--dump]
+```
+
+Built on demand into `~/.cache/pi-cards/inspector/` (needs Go ≥ 1.26). Without
+Go, `--inspect` falls back to the text summary. History survives pi restarts
+because the card is the source of truth, not the process.
+
+Pause/cancel/steer stay local to the pi process for now
 ([docs/control-deferred.md](docs/control-deferred.md)).
 
-## Dogfood transcript (verified 2026-07-18)
+### Subagent
 
-```console
-$ pi -p "/cards work card_57901d57…"   # installed package, no -e
-…
-$ cards get card_57901d57… --json
-owner: pi | status: review
-worklog: pi · 4c2eac4770 · 2026-07-18T19:47:10.454Z
-comment: pi : completed by pi (subagent run) / README.md | 80 ++++++++
-```
-
-A trivial probe card was claimed, worked by a subagent, and closed out
-(work_log with real git hash + UTC timestamp, diff-stat comment,
-`todo → review`) entirely by the extension itself.
+Card work spawns `pi --mode rpc --no-session` (falls back to `--mode json -p`).
+RPC supports abort and steer over stdin; pause uses `SIGSTOP`/`SIGCONT`. Default
+timeout is 20 minutes (`work.timeoutMs`).
 
 ## Development
 
@@ -199,12 +169,10 @@ npm install
 npm run typecheck   # tsc --noEmit
 npm test            # node --test
 npm run test:go     # inspector unit tests
-npm run test:e2e    # inspector + real `cards serve` (needs `cards` on PATH)
-npm run test:all    # typecheck + all of the above
+npm run test:e2e    # inspector + real cards serve (needs cards on PATH)
+npm run test:all
 ```
 
-Tests use a fixture workspace under `test/fixtures/workspace/` (definitions
-copied from the cards repo's demo workspace, seeded from `seed.jsonl`). The
-`cards` binary is located via `CARDS_BIN` (default: `cards` on `PATH`).
-Node's strip-only TS mode is a constraint: **erasable syntax only** (no
-parameter properties, no enums) — pinned by an import-guard test.
+Fixture workspace: `test/fixtures/workspace/` (definitions from the cards demo
+workspace, seeded from `seed.jsonl`). Binary: `$CARDS_BIN` or `cards` on
+`PATH`. Tests use Node’s type-stripping mode — erasable TypeScript only.
