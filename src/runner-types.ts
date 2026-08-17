@@ -45,6 +45,9 @@ export interface RunnerSnapshot {
   cardId: string;
   title: string;
   shortId: string;
+  /** Board-published run id (run-log convention) — correlates the local
+   * handle with the card's work_log/comment trail. */
+  runId?: string;
   batchIndex?: number;
   batchTotal?: number;
   phase: RunnerPhase;

@@ -6,7 +6,8 @@
   "work": {
     "batchLimit": 3,
     "autoDone": false,
-    "timeoutMs": 1200000
+    "timeoutMs": 1200000,
+    "publishFloorMs": 20000
   },
   "sync": {
     "markdown": true

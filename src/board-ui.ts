@@ -517,21 +517,39 @@ export async function openBoard(
       if (!ok) {
         ctx.ui.notify("work cancelled", "info");
       } else {
-        const { runWorkById, runResultLine, idleStatus, bindWorkUi } = await import("./work-register.ts");
+        const {
+          runWorkById,
+          runResultLine,
+          idleStatus,
+          bindWorkUi,
+          beginWork,
+          endWork,
+          activeWork,
+        } = await import("./work-register.ts");
         const { formatError } = await import("./format.ts");
         const { runners } = await import("./runner-registry.ts");
-        try {
-          bindWorkUi(ctx);
-          idleStatus(session);
-          ctx.ui.setStatus("cards", `starting work on ${shortId(action.cardId)}…`);
-          const r = await runWorkById(session, cfg, ctx.cwd, action.cardId, {}, (msg) => {
-            if (runners.active().length === 0) ctx.ui.setStatus("cards", msg);
-          });
-          ctx.ui.notify(runResultLine(r), r.ok ? "info" : "error");
-        } catch (err) {
-          ctx.ui.notify(`work failed: ${formatError(err)}`, "error");
-        } finally {
-          ctx.ui.setStatus("cards", idleStatus(session));
+        if (!beginWork("single", action.cardId)) {
+          const cur = activeWork();
+          const secs = cur ? Math.round((Date.now() - cur.startedAt) / 1000) : 0;
+          ctx.ui.notify(
+            `work is already running (${cur?.label ?? "?"}, ${secs}s) — /runners to watch`,
+            "warning",
+          );
+        } else {
+          try {
+            bindWorkUi(ctx);
+            idleStatus(session);
+            ctx.ui.setStatus("cards", `starting work on ${shortId(action.cardId)}…`);
+            const r = await runWorkById(session, cfg, ctx.cwd, action.cardId, {}, (msg) => {
+              if (runners.active().length === 0) ctx.ui.setStatus("cards", msg);
+            });
+            ctx.ui.notify(runResultLine(r), r.ok ? "info" : "error");
+          } catch (err) {
+            ctx.ui.notify(`work failed: ${formatError(err)}`, "error");
+          } finally {
+            endWork();
+            ctx.ui.setStatus("cards", idleStatus(session));
+          }
         }
       }
     } else if (action.kind === "export") {

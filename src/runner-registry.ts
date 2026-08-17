@@ -21,6 +21,8 @@ export interface RunnerHandle {
   id: string;
   cardId: string;
   title: string;
+  /** Board-published run id (run-log convention), when a publisher exists. */
+  runId?: string;
   batchIndex?: number;
   batchTotal?: number;
   control: RunnerControl;
@@ -46,12 +48,11 @@ interface InternalRun {
   summary?: string;
   pid?: number;
   paused: boolean;
-  history: string[];
 }
 
 const MAX_ACTIVITY = 8;
-const MAX_HISTORY = 12;
-const RECENT_DONE_MS = 60_000;
+/** Terminal runs kept for the rest of the session, bounded by count only. */
+const MAX_TERMINAL_RUNS = 50;
 
 class RunnerRegistry {
   private runs = new Map<string, InternalRun>();
@@ -172,6 +173,7 @@ class RunnerRegistry {
   start(input: {
     cardId: string;
     title: string;
+    runId?: string;
     batchIndex?: number;
     batchTotal?: number;
     control: RunnerControl;
@@ -186,6 +188,7 @@ class RunnerRegistry {
         id,
         cardId: input.cardId,
         title: input.title,
+        runId: input.runId,
         batchIndex: input.batchIndex,
         batchTotal: input.batchTotal,
         control: input.control,
@@ -201,7 +204,6 @@ class RunnerRegistry {
       activity: [],
       pid: input.pid,
       paused: false,
-      history: [],
     };
     this.runs.set(id, run);
     this.pushActivity(run, `started · ${truncActivity(input.title, 50)}`);
@@ -292,10 +294,6 @@ class RunnerRegistry {
     if (run.activity.length > MAX_ACTIVITY) {
       run.activity.splice(0, run.activity.length - MAX_ACTIVITY);
     }
-    run.history.push(`${new Date().toISOString().slice(11, 19)} ${t}`);
-    if (run.history.length > MAX_HISTORY) {
-      run.history.splice(0, run.history.length - MAX_HISTORY);
-    }
   }
 
   finish(
@@ -319,14 +317,19 @@ class RunnerRegistry {
           : `failed · ${truncActivity(result.error ?? "error", 40)}`,
     );
     this.emit();
-    // Keep terminal runs briefly, then drop.
-    setTimeout(() => {
-      const cur = this.runs.get(id);
-      if (cur && isTerminal(cur.phase) && Date.now() - cur.updatedAt >= RECENT_DONE_MS - 50) {
-        this.runs.delete(id);
-        this.emit();
-      }
-    }, RECENT_DONE_MS).unref?.();
+    // Terminal runs stay inspectable for the rest of the session (a run that
+    // vanished 60s after finishing is why /runners looked dead post-work).
+    // Only bound the count: drop the OLDEST terminal runs beyond the cap.
+    const terminal = [...this.runs.values()]
+      .filter((r) => isTerminal(r.phase))
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    let pruned = false;
+    while (terminal.length > MAX_TERMINAL_RUNS) {
+      const oldest = terminal.shift()!;
+      this.runs.delete(oldest.handle.id);
+      pruned = true;
+    }
+    if (pruned) this.emit();
   }
 
   snapshot(id: string): RunnerSnapshot | undefined {
@@ -436,6 +439,7 @@ class RunnerRegistry {
       id: run.handle.id,
       cardId: run.handle.cardId,
       title: run.handle.title,
+      runId: run.handle.runId,
       shortId: shortId(run.handle.cardId),
       batchIndex: run.handle.batchIndex,
       batchTotal: run.handle.batchTotal,
@@ -458,22 +462,6 @@ class RunnerRegistry {
     };
   }
 
-  /** Text dump for non-TUI /runners. */
-  formatText(): string {
-    const all = this.list();
-    if (all.length === 0) return "cards: no runners (active or recent)";
-    const lines = [`cards runners (${all.length})`, ""];
-    for (const r of all) {
-      lines.push(this.formatRunnerLine(r));
-      for (const a of r.activity.slice(-3)) lines.push(`    ${a}`);
-      if (r.error) lines.push(`    error: ${r.error}`);
-      lines.push(
-        `    controls: cancel${r.canPause ? " pause/resume" : ""}${r.canSteer ? " steer" : ""}  id=${r.id}`,
-      );
-      lines.push("");
-    }
-    return lines.join("\n").trimEnd();
-  }
 }
 
 function isTerminal(phase: RunnerPhase): boolean {

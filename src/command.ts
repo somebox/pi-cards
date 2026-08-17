@@ -150,6 +150,32 @@ async function handle(
   }
 }
 
+/**
+ * `--inspect`: prefer the standalone Go inspector (a pure client of the
+ * cards HTTP+SSE contract, in its own terminal pane — pi owns this one);
+ * fall back to the compact `/runners` text summary when there's no server
+ * URL or no way to build/launch the binary.
+ */
+async function openInspectView(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  s: SessionState,
+): Promise<void> {
+  if (s.mode === "http" && s.url) {
+    try {
+      const { launchInspector } = await import("./inspect-launch.ts");
+      const res = await launchInspector(["--url", s.url]);
+      notifyOrPrint(ctx, `cards: ${res.message}`, res.ok ? "info" : "warning");
+      if (res.ok) return;
+    } catch (err) {
+      notifyOrPrint(ctx, `cards: inspector launch failed (${formatError(err)})`, "warning");
+    }
+  }
+  // Fallback: the compact text status (serverless mode, or launch failed).
+  const { runnersCommand } = await import("./runners-cmd.ts");
+  await runnersCommand(pi, "", ctx);
+}
+
 /** Shared body for `/cards work …` and the `/work` alias. */
 async function handleWork(
   pi: ExtensionAPI,
@@ -188,6 +214,9 @@ async function handleWork(
     runResultLine,
     formatBatchSummary,
     idleStatus,
+    activeWork,
+    beginWork,
+    endWork,
   } = await import("./work-register.ts");
 
   // Progress goes to footer status AND a transient notify so non-footer
@@ -197,19 +226,68 @@ async function handleWork(
   bindWorkUi(ctx);
   setIdle(s);
   let lastNotifyAt = 0;
+  // In the TUI the run outlives this handler (see startInBackground), so every
+  // ctx.ui touch re-reads the getter and swallows the stale-context throw that
+  // follows a session replacement/reload.
   const notify = (msg: string) => {
     if (ctx.hasUI) {
-      // Avoid clobbering the live runner footer during spawn/tooling.
-      if (runners.active().length === 0) ctx.ui.setStatus("cards", msg);
-      // Throttle toast spam — status bar / widget is the continuous channel.
-      const now = Date.now();
-      if (now - lastNotifyAt > 5000) {
-        lastNotifyAt = now;
-        ctx.ui.notify(msg, "info");
+      try {
+        // Avoid clobbering the live runner footer during spawn/tooling.
+        if (runners.active().length === 0) ctx.ui.setStatus("cards", msg);
+        // Throttle toast spam — status bar / widget is the continuous channel.
+        const now = Date.now();
+        if (now - lastNotifyAt > 5000) {
+          lastNotifyAt = now;
+          ctx.ui.notify(msg, "info");
+        }
+      } catch {
+        // session replaced/reloaded under a background run
       }
     } else {
       console.error(`cards: ${msg}`);
     }
+  };
+  const safeNotify = (msg: string, kind: "info" | "warning" | "error") => {
+    try {
+      notifyOrPrint(ctx, msg, kind);
+    } catch {
+      /* stale ctx after session replacement */
+    }
+  };
+
+  // The slash-command path must not wedge pi's input loop: pi awaits command
+  // handlers, and text typed meanwhile (incl. /runners) queues until the
+  // handler returns. So with a UI the execution runs as a fire-and-forget
+  // promise and this handler returns as soon as the run is started. Headless
+  // modes (print/json/rpc scripts) keep the blocking behavior — returning
+  // early there would end the process before the work does.
+  const startInBackground = (label: string, kind: "single" | "batch", run: () => Promise<string>): boolean => {
+    if (!beginWork(kind, label)) {
+      const cur = activeWork();
+      const secs = cur ? Math.round((Date.now() - cur.startedAt) / 1000) : 0;
+      safeNotify(
+        `cards: work is already running (${cur?.label ?? "?"}, ${secs}s) — /runners to watch, or wait for it to finish`,
+        "warning",
+      );
+      return false;
+    }
+    void (async () => {
+      try {
+        const text = await run();
+        emit(pi, ctx, text);
+      } catch (err) {
+        safeNotify(`cards: ${formatError(err)}`, "error");
+      } finally {
+        endWork();
+        try {
+          if (ctx.hasUI) ctx.ui.setStatus("cards", idleStatus(s));
+        } catch {
+          /* stale ctx */
+        }
+      }
+    })();
+    safeNotify(`cards: ${label} started — /runners to watch`, "info");
+    return true;
   };
 
   try {
@@ -268,22 +346,46 @@ async function handleWork(
         }
       }
 
-      notify(`starting batch: up to ${limit} from "${status}"…`);
-      const { ran, stoppedReason } = await runWorkBatch(
-        s,
-        cfg,
-        ctx.cwd,
-        { status, limit },
-        notify,
-      );
-      const text = formatBatchSummary(ran, stoppedReason);
-      emit(pi, ctx, text);
-      if (ran.length === 0) {
-        notifyOrPrint(ctx, `cards: ${stoppedReason || "nothing ran"}`, "warning");
-      } else if (ran.some((r) => !r.ok)) {
-        notifyOrPrint(ctx, `cards: batch finished with failures — see summary`, "error");
-      } else {
-        notifyOrPrint(ctx, `cards: batch done (${ran.length} card(s))`, "info");
+      const runTheBatch = async (): Promise<string> => {
+        const { ran, stoppedReason } = await runWorkBatch(
+          s,
+          cfg,
+          ctx.cwd,
+          { status, limit },
+          notify,
+        );
+        if (ran.length === 0) {
+          safeNotify(`cards: ${stoppedReason || "nothing ran"}`, "warning");
+        } else if (ran.some((r) => !r.ok)) {
+          safeNotify(`cards: batch finished with failures — see summary`, "error");
+        } else {
+          safeNotify(`cards: batch done (${ran.length} card(s))`, "info");
+        }
+        return formatBatchSummary(ran, stoppedReason);
+      };
+
+      if (ctx.hasUI) {
+        const started = startInBackground(`batch (${status}, limit ${limit})`, "batch", runTheBatch);
+        if (started && flags.has("--inspect")) {
+          await openInspectView(pi, ctx, s);
+        }
+        return;
+      }
+      if (!beginWork("batch", `batch (${status}, limit ${limit})`)) {
+        const cur = activeWork();
+        const secs = cur ? Math.round((Date.now() - cur.startedAt) / 1000) : 0;
+        notifyOrPrint(
+          ctx,
+          `cards: work is already running (${cur?.label ?? "?"}, ${secs}s)`,
+          "warning",
+        );
+        return;
+      }
+      try {
+        notify(`starting batch: up to ${limit} from "${status}"…`);
+        emit(pi, ctx, await runTheBatch());
+      } finally {
+        endWork();
       }
       return;
     }
@@ -300,21 +402,51 @@ async function handleWork(
       );
     }
 
-    notify(`starting work on ${id}…`);
-    const r = await runWorkById(
-      s,
-      cfg,
-      ctx.cwd,
-      id,
-      { force: flags.has("--force"), keep: flags.has("--keep") },
-      notify,
-    );
-    const text = `${runResultLine(r)}${r.summary ? `\n${r.summary}` : ""}`;
-    emit(pi, ctx, text);
-    notifyOrPrint(ctx, `cards: ${runResultLine(r)}`, r.ok ? "info" : "error");
-  } finally {
+    const runTheCard = async (): Promise<string> => {
+      const r = await runWorkById(
+        s,
+        cfg,
+        ctx.cwd,
+        id,
+        { force: flags.has("--force"), keep: flags.has("--keep") },
+        notify,
+      );
+      safeNotify(`cards: ${runResultLine(r)}`, r.ok ? "info" : "error");
+      return `${runResultLine(r)}${r.summary ? `\n${r.summary}` : ""}`;
+    };
+
     if (ctx.hasUI) {
-      ctx.ui.setStatus("cards", idleStatus(s));
+      const started = startInBackground(`work ${id}`, "single", runTheCard);
+      if (started && flags.has("--inspect")) {
+        await openInspectView(pi, ctx, s);
+      }
+      return;
+    }
+    if (!beginWork("single", `work ${id}`)) {
+      const cur = activeWork();
+      const secs = cur ? Math.round((Date.now() - cur.startedAt) / 1000) : 0;
+      notifyOrPrint(
+        ctx,
+        `cards: work is already running (${cur?.label ?? "?"}, ${secs}s)`,
+        "warning",
+      );
+      return;
+    }
+    try {
+      notify(`starting work on ${id}…`);
+      emit(pi, ctx, await runTheCard());
+    } finally {
+      endWork();
+    }
+  } finally {
+    // Background runs restore idle themselves; here only reset when nothing
+    // is running (otherwise we'd stomp the live runner footer at handler exit).
+    if (ctx.hasUI && runners.active().length === 0 && !activeWork()) {
+      try {
+        ctx.ui.setStatus("cards", idleStatus(s));
+      } catch {
+        /* stale ctx */
+      }
     }
   }
 }
@@ -341,7 +473,7 @@ export function registerCardsCommand(pi: ExtensionAPI, s: SessionState = session
   // Short alias — users type `/work --todo` as often as `/cards work --todo`.
   pi.registerCommand("work", {
     description:
-      "Execute cards: /work <id> [--force] [--keep] | /work --todo [--limit N] [--status S] [--yes]  (live runs: /runners)",
+      "Execute cards: /work <id> [--force] [--keep] | /work --todo [--limit N] [--status S] [--yes] [--inspect]  (live runs: /runners)",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       const items: AutocompleteItem[] = [
         { value: "--todo", label: "--todo", description: "drain the todo lane" },
@@ -349,6 +481,7 @@ export function registerCardsCommand(pi: ExtensionAPI, s: SessionState = session
         { value: "--keep", label: "--keep" },
         { value: "--limit", label: "--limit", description: "max cards in a --todo batch" },
         { value: "--yes", label: "--yes", description: "skip confirm in non-interactive modes" },
+        { value: "--inspect", label: "--inspect", description: "open the runners view after starting" },
         ...[...s.shortIds.keys()].map((id) => ({
           value: id,
           label: id,

@@ -1,0 +1,11 @@
+{
+  "description": "A run against a card type WITHOUT work_log (e.g. research-goal): start and terminal both travel as comments; no entries.",
+  "runId": "pr_ly0xyz99_cafef00d",
+  "cardId": "card_fedcba9876543210fedcba9876543210",
+  "actor": "pi",
+  "comments": [
+    "[pi-run pr_ly0xyz99_cafef00d start]",
+    "[pi-run pr_ly0xyz99_cafef00d failed] subagent aborted\n\nCancelled from /runners."
+  ],
+  "expectedTimeline": ["start", "failed"]
+}

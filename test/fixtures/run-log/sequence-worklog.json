@@ -1,0 +1,28 @@
+{
+  "description": "A full run against a card whose type declares work_log: the entries appended (schema-shaped — marker rides in notes) and the terminal comment. The Go inspector's fold should reconstruct one run with the listed timeline.",
+  "runId": "pr_ly0abc12_deadbeef",
+  "cardId": "card_0123456789abcdef0123456789abcdef",
+  "actor": "pi",
+  "workLogEntries": [
+    {
+      "author": "pi",
+      "commit_hash": "abc1234",
+      "timestamp": "2026-07-23T04:00:00.000Z",
+      "notes": "[pi-run pr_ly0abc12_deadbeef start] claimed, batch 1/2"
+    },
+    {
+      "author": "pi",
+      "commit_hash": "abc1234",
+      "timestamp": "2026-07-23T04:01:30.000Z",
+      "notes": "[pi-run pr_ly0abc12_deadbeef phase=editing]"
+    },
+    {
+      "author": "pi",
+      "commit_hash": "def5678",
+      "timestamp": "2026-07-23T04:05:00.000Z",
+      "notes": "[pi-run pr_ly0abc12_deadbeef phase=testing] go test ./..."
+    }
+  ],
+  "terminalComment": "[pi-run pr_ly0abc12_deadbeef done] → review\n\nImplemented the fix and moved the card to review.",
+  "expectedTimeline": ["start", "phase:editing", "phase:testing", "done"]
+}

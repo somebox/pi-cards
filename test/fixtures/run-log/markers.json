@@ -1,0 +1,42 @@
+{
+  "description": "Canonical pi-run marker lines and their parsed form. Contract fixture shared by the TS publisher tests and the Go inspector fold tests — a change here is a convention change and must update both sides.",
+  "cases": [
+    {
+      "name": "start, no detail",
+      "line": "[pi-run pr_ly0abc12_deadbeef start]",
+      "parsed": { "runId": "pr_ly0abc12_deadbeef", "event": "start" }
+    },
+    {
+      "name": "start with detail",
+      "line": "[pi-run pr_ly0abc12_deadbeef start] claimed by pi, batch 1/3",
+      "parsed": { "runId": "pr_ly0abc12_deadbeef", "event": "start", "detail": "claimed by pi, batch 1/3" }
+    },
+    {
+      "name": "phase editing",
+      "line": "[pi-run pr_ly0abc12_deadbeef phase=editing] 3 files touched",
+      "parsed": { "runId": "pr_ly0abc12_deadbeef", "event": "phase", "phase": "editing", "detail": "3 files touched" }
+    },
+    {
+      "name": "phase testing, no detail",
+      "line": "[pi-run pr_ly0abc12_deadbeef phase=testing]",
+      "parsed": { "runId": "pr_ly0abc12_deadbeef", "event": "phase", "phase": "testing" }
+    },
+    {
+      "name": "done with transition detail",
+      "line": "[pi-run pr_ly0abc12_deadbeef done] → review",
+      "parsed": { "runId": "pr_ly0abc12_deadbeef", "event": "done", "detail": "→ review" }
+    },
+    {
+      "name": "failed with reason",
+      "line": "[pi-run pr_ly0abc12_deadbeef failed] subagent timed out after 20m",
+      "parsed": { "runId": "pr_ly0abc12_deadbeef", "event": "failed", "detail": "subagent timed out after 20m" }
+    }
+  ],
+  "nonMarkers": [
+    "just a normal comment",
+    "[pi-run not-a-run-id start]",
+    "[pi-run pr_ly0abc12_deadbeef explode]",
+    "prefix [pi-run pr_ly0abc12_deadbeef start] not at line start",
+    "[pi-run pr_ly0abc12_deadbeef phase=]"
+  ]
+}

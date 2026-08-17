@@ -42,6 +42,35 @@ export function bindWorkUi(ctx: {
 // Overwritten once a session is known; keeps bridge restorations sensible.
 let idleStatusPlaceholder = "cards";
 
+/**
+ * Single-flight guard for work execution. The /cards work slash command runs
+ * its batch as a background promise (so pi's input loop stays free — see
+ * P0.1); this guard keeps a second invocation (command, tool, or board) from
+ * starting a parallel batch that would race the same actor's claims.
+ */
+export interface ActiveWork {
+  kind: "single" | "batch";
+  label: string;
+  startedAt: number;
+}
+
+let active: ActiveWork | null = null;
+
+export function activeWork(): ActiveWork | null {
+  return active;
+}
+
+/** Returns false (and leaves state untouched) when work is already running. */
+export function beginWork(kind: ActiveWork["kind"], label: string): boolean {
+  if (active) return false;
+  active = { kind, label, startedAt: Date.now() };
+  return true;
+}
+
+export function endWork(): void {
+  active = null;
+}
+
 /** Run one card by id with the real subagent spawner. */
 export async function runWorkById(
   session: SessionState,
@@ -140,6 +169,12 @@ export function registerWorkTool(pi: ExtensionAPI, session: SessionState): void 
     }),
     async execute(_id, params, signal, onUpdate, ctx) {
       const cfg = loadConfig(ctx.cwd);
+      if (!beginWork("single", params.id)) {
+        const cur = activeWork();
+        throw new Error(
+          `cards_work: work is already running (${cur?.label ?? "?"}) — wait for it to finish or watch /runners`,
+        );
+      }
       bindWorkUi(ctx);
       idleStatus(session);
       const notify = (msg: string) => {
@@ -168,7 +203,14 @@ export function registerWorkTool(pi: ExtensionAPI, session: SessionState): void 
         if (err instanceof Error && err.message) throw err;
         throw new Error(formatError(err));
       } finally {
-        if (ctx.hasUI) ctx.ui.setStatus("cards", idleStatus(session));
+        endWork();
+        if (ctx.hasUI) {
+          try {
+            ctx.ui.setStatus("cards", idleStatus(session));
+          } catch {
+            /* stale ctx after session replacement/reload */
+          }
+        }
       }
     },
     renderCall(args: Record<string, unknown>, theme: Theme) {

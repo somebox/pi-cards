@@ -23,6 +23,8 @@
   "files": [
     "src",
     "prompts",
+    "inspector",
+    "docs",
     "README.md",
     "LICENSE"
   ],
@@ -39,12 +41,15 @@
   },
   "scripts": {
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "test:go": "cd inspector && go test ./...",
+    "test:e2e": "cd inspector && go test -tags e2e -count=1 ./e2e/",
+    "test:all": "npm run typecheck && npm test && npm run test:go && npm run test:e2e",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^0.80.10",
-    "@earendil-works/pi-coding-agent": "^0.80.10",
-    "@earendil-works/pi-tui": "^0.80.10",
+    "@earendil-works/pi-ai": "^0.81.1",
+    "@earendil-works/pi-coding-agent": "^0.81.1",
+    "@earendil-works/pi-tui": "^0.81.1",
     "@types/node": "^24.0.0",
     "typebox": "^1.3.6",
     "typescript": "^5.4.5"

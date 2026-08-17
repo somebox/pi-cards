@@ -81,17 +81,33 @@ test("registry tracks a run through progress and finish", () => {
   assert.equal(runners.active().length, 0);
 });
 
-test("formatText lists controls", () => {
+test("control surface: cancel/pause/resume/steer against a fake RPC handle", async () => {
   reset();
-  runners.start({
+  const calls: string[] = [];
+  const id = runners.start({
     cardId: "card_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     title: "Other",
     controllable: true,
-    control: { cancel: () => {}, steer: async () => {} },
+    control: {
+      cancel: () => calls.push("cancel"),
+      pause: () => calls.push("pause"),
+      resume: () => calls.push("resume"),
+      steer: async (msg: string) => {
+        calls.push(`steer:${msg}`);
+      },
+    },
   });
-  const text = runners.formatText();
-  assert.match(text, /#bbbbbbbb/);
-  assert.match(text, /steer/);
+  assert.equal(runners.snapshot(id)?.canSteer, true);
+  assert.equal(runners.pause(id), true);
+  assert.equal(runners.snapshot(id)?.paused, true);
+  assert.equal(runners.pause(id), false, "double pause refused");
+  assert.equal(runners.resume(id), true);
+  assert.equal(await runners.steer(id, "focus on tests"), true);
+  assert.equal(runners.cancel(id), true);
+  assert.deepEqual(calls, ["pause", "resume", "steer:focus on tests", "cancel"]);
+  runners.finish(id, { ok: false, cancelled: true });
+  assert.equal(runners.cancel(id), false, "terminal runs are not cancellable");
+  assert.equal(await runners.steer(id, "late"), false, "terminal runs are not steerable");
   reset();
 });
 

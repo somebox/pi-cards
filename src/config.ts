@@ -17,6 +17,8 @@ export interface CardsConfig {
     autoDone?: boolean;
     /** Kill a stuck subagent after N ms (0 = no timeout). Default 20 min. */
     timeoutMs?: number;
+    /** Min ms between run-progress publishes to the card (default 20s). */
+    publishFloorMs?: number;
   };
   sync?: { markdown?: boolean; markdownFile?: string; markdownCommand?: string };
 }
@@ -61,6 +63,7 @@ export function withDefaults(cfg: CardsConfig): CardsConfig {
       batchLimit: cfg.work?.batchLimit ?? 3,
       autoDone: cfg.work?.autoDone ?? false,
       timeoutMs: cfg.work?.timeoutMs ?? 20 * 60 * 1000,
+      publishFloorMs: cfg.work?.publishFloorMs ?? 20_000,
     },
     sync: {
       markdown: cfg.sync?.markdown ?? true,
