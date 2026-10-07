@@ -1,6 +1,7 @@
 // /cards command: text board + subcommands (spec §6.1).
 // Interactive board component lands in card 5; this is the mode-safe surface
 // for tui (transcript), rpc, print, and json modes.
+import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { CardsError } from "./client.ts";
@@ -9,7 +10,18 @@ import { cardDetail, cardRows, compactRow, formatError } from "./format.ts";
 import { runners } from "./runner-registry.ts";
 import { requireClient, resolveSession, session, type SessionState } from "./session.ts";
 
-const SUBCOMMANDS = ["board", "show", "search", "use", "connect", "export", "work"];
+const SUBCOMMANDS = ["board", "show", "search", "use", "connect", "serve", "export", "work"];
+
+/** Default port for `cards serve` (matches the binary's own default). */
+const DEFAULT_SERVE_PORT = 8787;
+
+/** Build a single-line fallback hint shown when explicit HTTP is unreachable.
+ *  Kept central so session_start and /cards connect stay in sync. */
+export function fallbackHint(s: SessionState): string | null {
+  const fr = s.fallbackReason;
+  if (!fr) return null;
+  return `HTTP backend at ${fr.url} not reachable (${fr.reason}) — using CLI. To view the board in a browser: /cards serve [port]`;
+}
 
 /** Emit long text: transcript message in UI modes, stdout in print/json. */
 function emit(
@@ -57,6 +69,81 @@ async function showCard(s: SessionState, id: string): Promise<string> {
   return cardDetail(card);
 }
 
+/**
+ * `/cards serve [port]` — spawn `cards serve` detached and print the URL.
+ * CLI-first means the extension never needs a server, but the user may want
+ * to view the board in a browser. We prefer the port from the session's
+ * resolved URL (so a `cfg.url = http://127.0.0.1:9200` round-trips), then a
+ * numeric arg, then the binary's own default (8787).
+ *
+ * Detached + unref'd: pi owns this terminal; the server runs in the
+ * background. We briefly probe /v1/workspace to confirm it bound and pick
+ * the right info/warning wording, but we never block more than ~2.5s.
+ */
+async function serveCommand(
+  s: SessionState,
+  rest: string[],
+  ctx: ExtensionCommandContext,
+): Promise<void> {
+  let port: number | null = null;
+  const arg = rest[0];
+  if (arg && /^\d+$/.test(arg)) {
+    port = Number(arg);
+  } else if (s.url) {
+    try {
+      const parsed = new URL(s.url);
+      if (parsed.port) port = Number(parsed.port);
+    } catch {
+      /* ignore malformed URL; fall through to default */
+    }
+  }
+  const resolvedPort = port ?? DEFAULT_SERVE_PORT;
+  const url = `http://127.0.0.1:${resolvedPort}/`;
+
+  const bin = process.env.CARDS_BIN ?? "cards";
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    child = spawn(
+      bin,
+      ["serve", "--workspace", s.workspaceDir, "--port", String(resolvedPort)],
+      { detached: true, stdio: "ignore", env: process.env },
+    );
+    child.on("error", (err) => {
+      // ENOENT (no binary on PATH) or EACCES — surface synchronously since
+      // the spawn promise below may have already returned.
+      notifyOrPrint(ctx, `cards: failed to start server (${err.message})`, "error");
+    });
+    child.unref();
+  } catch (err) {
+    notifyOrPrint(ctx, `cards: failed to start server (${(err as Error).message})`, "error");
+    return;
+  }
+
+  // Brief probe — confirms the server actually bound to the port. The
+  // 200ms sleep gives cards serve a moment to listen before we ask.
+  await new Promise((r) => setTimeout(r, 200));
+  let bound = false;
+  try {
+    const res = await fetch(`${url}v1/workspace`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    bound = res.ok;
+  } catch {
+    bound = false;
+  }
+
+  const hint = `cards: server started — open ${url}`;
+  if (bound) {
+    notifyOrPrint(ctx, hint, "info");
+  } else {
+    notifyOrPrint(
+      ctx,
+      `${hint} (not yet responding — opening in a browser may take a moment; the spawn ${child.pid ?? "?"} is running)`,
+      "warning",
+    );
+  }
+}
+
 async function handle(
   pi: ExtensionAPI,
   s: SessionState,
@@ -80,11 +167,23 @@ async function handle(
     }
     if (sub === "connect") {
       await resolveSession(s, ctx.cwd, cfg, rest[0] ? { urlOverride: rest[0] } : {});
+      // CLI-first: when explicit HTTP was unreachable, inform (not warn) and
+      // point at /cards serve so the user can start the web UI without a
+      // second failed /cards connect call.
+      const hint = fallbackHint(s);
+      if (hint) {
+        notifyOrPrint(ctx, `cards: ${hint}`, "info");
+        return;
+      }
       notifyOrPrint(
         ctx,
         `cards: connected (${s.mode === "http" ? s.url : `cli · ${s.workspaceDir}`}) as ${s.actor}`,
         "info",
       );
+      return;
+    }
+    if (sub === "serve") {
+      await serveCommand(s, rest, ctx);
       return;
     }
     if (sub === "board") {
@@ -454,7 +553,7 @@ async function handleWork(
 export function registerCardsCommand(pi: ExtensionAPI, s: SessionState = session): void {
   pi.registerCommand("cards", {
     description:
-      "Cards workspace: /cards | board | show <id> | search <q> | use <id> | connect [url] | work <id|--todo> | export",
+      "Cards workspace: /cards | board | show <id> | search <q> | use <id> | connect [url] | serve [port] | work <id|--todo> | export",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       // Union of subcommands and cached short-ids, prefix-filtered.
       const items: AutocompleteItem[] = [

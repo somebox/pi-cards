@@ -1,6 +1,25 @@
 # Changelog
 
 ## Unreleased
+- **CLI-first backend resolution + `/cards serve`** (fix for
+  `Warning: cards: backend resolution failed (fetch failed)` on session
+  start when `cfg.url` points to an unreachable server). The extension
+  no longer auto-probes `127.0.0.1:8787`; CLI is the unconditional
+  default for agentic use and works without any server. HTTP is opt-in:
+  `cfg.url`, `$CARDS_URL`, or `/cards connect <url>`. When an explicit
+  HTTP URL is set but the server is down, `resolveSession` falls back
+  to CLI (never fails the session) and stashes the reason on
+  `SessionState.fallbackReason`; both `session_start` and `/cards
+  connect` now surface an **info** notification (not a warning) with a
+  `/cards serve [port]` hint. New `/cards serve [port]` subcommand
+  spawns `cards serve --workspace <dir> --port N` detached, briefly
+  probes `/v1/workspace` to confirm it bound, and prints the URL. Port
+  defaults to the port in the resolved URL (so a `cfg.url` pointing at
+  `:9200` round-trips) then `cards serve`'s own default (8787). New
+  `test/session.test.ts` covers the three observable states (CLI
+  default, HTTP reachable, HTTP unreachable → CLI + `fallbackReason`)
+  and asserts the silent auto-probe is gone. `src/session.ts`,
+  `src/index.ts`, `src/command.ts`, `src/cli-capability.ts`.
 - **SSE cursor preservation (cards c3d8546)**: ephemeral events that
 - **CLI `cards release` probe + shim (cards 945fc20+)**: the stale-claim
   sweep now shells out to `cards release <id> --version N [--status S]`

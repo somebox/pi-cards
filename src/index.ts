@@ -85,6 +85,18 @@ export default function (pi: ExtensionAPI) {
     try {
       const cfg = loadConfig(ctx.cwd);
       await resolveSession(session, ctx.cwd, cfg);
+      // CLI-first: when an explicit HTTP URL was set but the server is
+      // unreachable, resolveSession falls back to CLI (never fails the
+      // session). Surface an info notification — not a warning — with a
+      // `/cards serve` hint so the user knows how to start the server if
+      // they want the web UI, without treating the fallback as an error.
+      if (ctx.hasUI && session.fallbackReason) {
+        const fr = session.fallbackReason;
+        ctx.ui.notify(
+          `cards: HTTP backend at ${fr.url} not reachable (${fr.reason}) — using CLI. To view the board in a browser: /cards serve [port]`,
+          "info",
+        );
+      }
       // Probe the CLI `release` verb (cards 945fc20+) once per session, so
       // the stale-claim sweep can use it when supported. The probe only
       // runs in CLI mode (HTTP /release works regardless of binary ver);

@@ -46,9 +46,11 @@ export async function probeReleaseVerb(workspace: string): Promise<ReleaseVerbSu
     return "supported";
   } catch (err) {
     const e = err as NodeJS.ErrnoException;
-    // ENOENT = the binary isn't on PATH. The session is HTTP-only in that
-    // case (resolveSession falls back to HTTP on a successful workspace
-    // probe at :8787), so this branch should be rare in practice.
+    // ENOENT = the binary isn't on PATH. CLI is the default backend for
+    // agentic use, so the only way to land here in HTTP mode is a config
+    // that explicitly opted in (cfg.url / CARDS_URL); CLI mode without the
+    // binary on PATH means every command will fail. Callers should warn the
+    // user when an `absent` verdict lands in CLI mode.
     if (e?.code === "ENOENT") return "absent";
     // Any other failure (non-zero exit on `release --help` from an older
     // binary, permission error, etc.) → conservatively unsupported.

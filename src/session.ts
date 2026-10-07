@@ -6,8 +6,6 @@ import { HttpCardsClient } from "./backend-http.ts";
 import type { CardsConfig } from "./config.ts";
 import { readWorkspaceDef, resolveActor, resolveWorkspaceDir } from "./resolve.ts";
 
-const DEFAULT_PROBE_URL = "http://127.0.0.1:8787";
-
 export class SessionState {
   client?: CardsClient;
   actor = "";
@@ -15,6 +13,13 @@ export class SessionState {
   board?: string;
   mode?: "http" | "cli";
   url?: string;
+  /** Set when resolveSession tried HTTP (explicit URL) but the server was
+   *  unreachable, and we fell back to CLI for agentic continuity. The caller
+   *  surfaces an info notification with a /cards serve hint so the user
+   *  knows their HTTP config is being ignored without treating it as a
+   *  failure — CLI is the first-choice backend for agents, not a degraded
+   *  mode. Cleared on each resolveSession call. */
+  fallbackReason?: { url: string; reason: string; workspace: string };
   /** Set after the actor is registered as a workspace user (spec §5.4). */
   actorRegistered = false;
   /** Set by any successful mutation; consumed by autoExport:"idle". */
@@ -58,17 +63,53 @@ export function requireClient(s: SessionState = session): CardsClient {
 }
 
 export interface ResolveOptions {
-  probeTimeoutMs?: number;
   /** Override the configured URL for this resolution (/cards connect <url>). */
   urlOverride?: string;
   fetchFn?: typeof fetch;
 }
 
+const NETWORK_ERROR_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+/** True only for transport/connectivity failures; HTTP and validation errors must remain visible. */
+function isNetworkFailure(error: unknown): boolean {
+  const pending: unknown[] = [error];
+  const visited = new Set<unknown>();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current || (typeof current !== "object" && typeof current !== "function") || visited.has(current)) continue;
+    visited.add(current);
+
+    if (current instanceof TypeError && current.message === "fetch failed") return true;
+    const candidate = current as { code?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof candidate.code === "string" && NETWORK_ERROR_CODES.has(candidate.code)) return true;
+    if (candidate.cause) pending.push(candidate.cause);
+    if (Array.isArray(candidate.errors)) pending.push(...candidate.errors);
+  }
+  return false;
+}
+
 /**
- * Resolve workspace + actor + backend (spec §5.1/§5.2/§5.4):
- * explicit URL (config/CARDS_URL/override) → HTTP; else probe the default
- * server URL — a match on workspace id selects HTTP, a mismatch or no
- * answer falls back to the serverless CLI (never an error).
+ * Resolve workspace + actor + backend (spec §5.1/§5.2/§5.4).
+ *
+ * CLI is the first-choice backend for agentic use — it works without a
+ * server and never creates a hard dependency on `cards serve` being up.
+ * HTTP is opt-in only: a URL is configured (cfg.url / CARDS_URL) or passed
+ * explicitly via /cards connect <url>. When an explicit URL is set but the
+ * server is unreachable, we fall back to CLI and stash the reason on
+ * `s.fallbackReason` so the caller can inform (not warn) the user with a
+ * hint to start the server when they want to view it (`/cards serve`).
  */
 export async function resolveSession(
   s: SessionState,
@@ -87,40 +128,33 @@ export async function resolveSession(
   s.client = undefined;
   s.mode = undefined;
   s.url = undefined;
+  s.fallbackReason = undefined;
 
   const explicitUrl = opts.urlOverride ?? cfg.url ?? process.env.CARDS_URL;
   if (explicitUrl) {
-    const client = new HttpCardsClient({ baseUrl: explicitUrl, actor, fetchFn });
-    await client.verifyWorkspace(dir);
-    s.client = client;
-    s.mode = "http";
-    s.url = explicitUrl;
-    return s;
-  }
-
-  // Probe the default server: answers AND ids match → HTTP; otherwise CLI.
-  let probedId: string | undefined;
-  try {
-    const res = await fetchFn(`${DEFAULT_PROBE_URL}/v1/workspace`, {
-      signal: AbortSignal.timeout(opts.probeTimeoutMs ?? 800),
-    });
-    if (res.ok) {
-      const payload = (await res.json()) as { workspace?: { id?: string } };
-      probedId = payload.workspace?.id;
+    try {
+      const client = new HttpCardsClient({ baseUrl: explicitUrl, actor, fetchFn });
+      await client.verifyWorkspace(dir);
+      s.client = client;
+      s.mode = "http";
+      s.url = explicitUrl;
+      return s;
+    } catch (err) {
+      // Keep the CLI fallback for unavailable servers, but do not hide HTTP
+      // errors, malformed responses, or workspace mismatches behind it.
+      if (!isNetworkFailure(err)) throw err;
+      s.fallbackReason = {
+        url: explicitUrl,
+        reason: err instanceof Error ? err.message : String(err),
+        workspace: dir,
+      };
     }
-  } catch {
-    probedId = undefined;
-  }
-  const localId = readWorkspaceDef(dir).id;
-  if (probedId !== undefined && probedId === localId) {
-    const client = new HttpCardsClient({ baseUrl: DEFAULT_PROBE_URL, actor, fetchFn });
-    await client.verifyWorkspace(dir);
-    s.client = client;
-    s.mode = "http";
-    s.url = DEFAULT_PROBE_URL;
-    return s;
   }
 
+  // CLI is the unconditional default for agentic use. To use HTTP, set
+  // cfg.url / CARDS_URL or run `/cards connect <url>`. To view the board in
+  // a browser, run `/cards serve` (it starts `cards serve` and prints the
+  // URL).
   s.client = new CliCardsClient({ workspace: dir, actor });
   s.mode = "cli";
   return s;
