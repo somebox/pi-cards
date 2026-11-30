@@ -25,10 +25,11 @@ pi install ~/src/pi-cards
 | Surface | What it does |
 |---|---|
 | `/cards` | Interactive board (TUI) or text board (print/json/rpc) |
-| `/cards show\|search\|use\|board\|connect\|work\|export` | Detail, search, context, backend selection, execution, git export |
+| `/cards show\|search\|use\|board\|connect\|status\|serve\|work\|export` | Detail, search, context, backend selection, diagnostics, local web UI, execution, git export |
 | `/work` | Alias for `/cards work` |
 | `/runners` | List and control this session’s card-work runs |
-| Agent tools | `cards_list`, `cards_get`, `cards_search`, create/update/comment/claim/release/take_next/work, plus typed `cards_create_<type>` / `cards_update_<type>` |
+| Agent tools | `cards_status`, `cards_list`, `cards_get`, `cards_search`, create/update/comment/claim/release/take_next/work, plus typed `cards_create_<type>` / `cards_update_<type>` |
+| Skill | Bundled `cards` skill (`skills/cards/SKILL.md`) for board review, triage, mutations, and setup diagnostics |
 | `#short-id` | Mentions expand to `[#id "title"]` before the prompt is sent |
 
 ### Board keys (TUI)
@@ -48,16 +49,22 @@ pi install ~/src/pi-cards
 
 ## Backends
 
-One backend is chosen per session (`/cards connect`):
+CLI is the default backend for agentic use; HTTP is opt-in (`/cards connect <url|path>`):
 
-| | HTTP (preferred) | CLI |
+| | CLI (default) | HTTP (opt-in) |
 |---|---|---|
-| When | `url` / `$CARDS_URL`, or a server responds on `:8787` for this workspace | otherwise |
-| Live refresh | SSE + event-feed catch-up | manual (`r`) |
-| Release | `POST /v1/cards/{id}/release` | `cards release` when the binary supports it (cards ≥ `945fc20`); otherwise status-only fallback |
+| When | Default whenever a workspace resolves (and fallback if an explicit HTTP URL is unreachable) | `url` / `$CARDS_URL` / `/cards connect <url>` |
+| Live refresh | manual (`r`); run `/cards serve` to open the browser UI | SSE + event-feed catch-up |
+| Release | `cards release` when the binary supports it (cards ≥ `945fc20`); otherwise status-only fallback | `POST /v1/cards/{id}/release` |
 
 **Workspace resolution:** config `workspace` → `$CARDS_WORKSPACE` → nearest
-`.cards/` walking up → `$CARDS_HOME` / `~/.cards`.
+`.cards/` walking up → `$CARDS_HOME` / `~/.cards`. Run `/cards status` (or the
+`cards_status` tool) to see what was checked and setup instructions if no
+workspace is found.
+
+**Binary resolution:** `$CARDS_BIN` → `cards` on `PATH` → `$GOPATH/bin/cards`,
+`~/go/bin/cards`, `/opt/homebrew/bin/cards`, `/usr/local/bin/cards`,
+`~/.local/bin/cards`.
 
 **Actor:** config `actor` → `$CARDS_USER` → `$USER` → workspace `default_user`
 (optional `actorSuffix`).
@@ -70,7 +77,7 @@ See [`examples/cards.json`](examples/cards.json).
 | Key | Default | Meaning |
 |---|---|---|
 | `workspace` | resolution chain | Workspace directory |
-| `url` | `$CARDS_URL`, else probe `:8787` | Force HTTP backend |
+| `url` | `$CARDS_URL` (opt-in) | Use HTTP backend (falls back to CLI if unreachable) |
 | `actor` / `actorSuffix` | resolution chain / `""` | Write identity |
 | `board` | workspace default | Default board |
 | `autoExport` | `"off"` | `"shutdown"` or `"idle"` git export |

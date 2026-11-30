@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { CardsError } from "../src/client.ts";
-import { resolveSession, SessionState } from "../src/session.ts";
+import { checkBacklogSnapshot, inspectWorkspaceResolution, resolveCardsBin } from "../src/resolve.ts";
+import {
+  formatSessionStatus,
+  requireClient,
+  resolveSession,
+  SessionState,
+} from "../src/session.ts";
 
 /** Build a minimal .cards workspace with a definitions/workspace.json. */
 function makeWorkspace(id: string): string {
@@ -170,5 +176,147 @@ test("resolveSession: no silent auto-probe — CLI without any URL even when a s
     assert.equal(s.url, undefined);
   } finally {
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("resolveSession: missing workspace records lastResolution and enriches requireClient", async () => {
+  const empty = mkdtempSync(path.join(tmpdir(), "pi-cards-empty-"));
+  try {
+    const s = new SessionState();
+    await assert.rejects(
+      resolveSession(s, empty, { workspace: path.join(empty, "missing") }),
+      /no workspace definition/,
+    );
+    assert.equal(s.client, undefined);
+    assert.equal(s.lastResolution?.ok, false);
+    assert.equal(s.lastResolution?.errorCode, "no_workspace");
+    assert.ok((s.lastResolution?.searched.length ?? 0) > 0);
+
+    assert.throws(
+      () => requireClient(s),
+      (err: unknown) =>
+        err instanceof CardsError &&
+        err.code === "not_connected" &&
+        err.message.includes("no cards workspace found") &&
+        err.message.includes("cards init") &&
+        err.message.includes("/cards connect"),
+    );
+
+    const status = formatSessionStatus(s);
+    assert.match(status, /status: not_connected/);
+    assert.match(status, /cards init/);
+    assert.match(status, /\/cards connect/);
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("requireClient: fresh SessionState keeps default not_connected message", () => {
+  const s = new SessionState();
+  assert.throws(
+    () => requireClient(s),
+    (err: unknown) =>
+      err instanceof CardsError &&
+      err.code === "not_connected" &&
+      err.message === "no cards backend resolved — run /cards connect first",
+  );
+});
+
+test("resolveSession: workspaceOverride connects to an explicit workspace path", async () => {
+  const empty = mkdtempSync(path.join(tmpdir(), "pi-cards-cwd-"));
+  const ws = makeWorkspace("ws-override");
+  try {
+    const s = new SessionState();
+    await resolveSession(s, empty, {}, { workspaceOverride: ws });
+    assert.equal(s.mode, "cli");
+    assert.equal(s.workspaceDir, ws);
+    assert.equal(s.lastResolution?.ok, true);
+    const status = formatSessionStatus(s);
+    assert.match(status, /status: connected/);
+    assert.match(status, new RegExp(ws.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("resolveCardsBin: checks explicit → CARDS_BIN → PATH → ~/go/bin fallback → missing", () => {
+  const fakeHome = "/fake/home";
+  const goBin = path.resolve(fakeHome, "go", "bin", "cards");
+  const pathBin = path.resolve("/usr/custom/bin", "cards");
+
+  // 1. Explicit option wins
+  const optRes = resolveCardsBin({
+    bin: "/opt/my/cards",
+    env: { PATH: "/usr/custom/bin", CARDS_BIN: "/env/cards" },
+    homeDir: fakeHome,
+    isExecutable: (p) => p === path.resolve("/opt/my/cards"),
+  });
+  assert.equal(optRes.found, true);
+  assert.equal(optRes.source, "option");
+  assert.equal(optRes.bin, path.resolve("/opt/my/cards"));
+
+  // 2. PATH match
+  const pathRes = resolveCardsBin({
+    env: { PATH: "/usr/custom/bin" },
+    homeDir: fakeHome,
+    isExecutable: (p) => p === pathBin,
+  });
+  assert.equal(pathRes.found, true);
+  assert.equal(pathRes.source, "path");
+  assert.equal(pathRes.bin, "cards");
+  assert.equal(pathRes.resolvedPath, pathBin);
+
+  // 3. Fallback to ~/go/bin/cards when not on PATH
+  const fbRes = resolveCardsBin({
+    env: { PATH: "/usr/bin:/bin" },
+    homeDir: fakeHome,
+    isExecutable: (p) => p === goBin,
+  });
+  assert.equal(fbRes.found, true);
+  assert.equal(fbRes.source, "fallback");
+  assert.equal(fbRes.bin, goBin);
+
+  // 4. Missing everywhere
+  const missRes = resolveCardsBin({
+    env: { PATH: "/usr/bin:/bin" },
+    homeDir: fakeHome,
+    isExecutable: () => false,
+  });
+  assert.equal(missRes.found, false);
+  assert.equal(missRes.source, "missing");
+  assert.ok(missRes.checked.includes(goBin));
+});
+
+test("inspectWorkspaceResolution: walks up for .cards and records searched locations", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pi-cards-walk-"));
+  const dotCards = path.join(root, ".cards");
+  const nested = path.join(root, "a", "b");
+  mkdirSync(path.join(dotCards, "definitions"), { recursive: true });
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(path.join(dotCards, "definitions", "workspace.json"), JSON.stringify({ id: "ws-walk" }));
+  try {
+    const res = inspectWorkspaceResolution({ startDir: nested, env: {} });
+    assert.equal(res.exists, true);
+    assert.equal(res.source, "dotcards");
+    assert.equal(res.dir, dotCards);
+    assert.ok(res.searched[0]?.includes(nested));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("checkBacklogSnapshot: detects non-empty backlog.jsonl and ignores missing/empty", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-cards-snap-"));
+  try {
+    assert.equal(checkBacklogSnapshot(dir), null);
+    const file = path.join(dir, "backlog.jsonl");
+    writeFileSync(file, "\n  \n");
+    assert.equal(checkBacklogSnapshot(dir), null);
+    writeFileSync(file, '{"type":"card"}\n{"type":"card"}\n');
+    const snap = checkBacklogSnapshot(dir);
+    assert.deepEqual(snap, { file, lines: 2 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

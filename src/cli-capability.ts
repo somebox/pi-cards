@@ -14,6 +14,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { CardsError } from "./client.ts";
+import { resolveCardsBin } from "./resolve.ts";
 
 /** Test seam: substitute the exec impl. Default = promisified child_process.execFile. */
 type ExecFn = (
@@ -40,7 +41,7 @@ export type ReleaseVerbSupport = "supported" | "unsupported" | "absent";
  * Cached on SessionState by the caller; safe to call repeatedly.
  */
 export async function probeReleaseVerb(workspace: string): Promise<ReleaseVerbSupport> {
-  const bin = process.env.CARDS_BIN ?? "cards";
+  const bin = resolveCardsBin().bin;
   try {
     await _exec(bin, ["--workspace", workspace, "release", "--help"], { encoding: "utf8" });
     return "supported";
@@ -75,7 +76,7 @@ export async function execReleaseViaCli(
   version: number,
   status?: string,
 ): Promise<boolean> {
-  const bin = process.env.CARDS_BIN ?? "cards";
+  const bin = resolveCardsBin().bin;
   const args = ["--workspace", workspace, "release", id, "--version", String(version)];
   if (status) args.push("--status", status);
   try {

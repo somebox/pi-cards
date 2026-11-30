@@ -13,7 +13,7 @@ import {
   type UpdateCardInput,
   type WorkspaceInfo,
 } from "./client.ts";
-import { readWorkspaceDef } from "./resolve.ts";
+import { readWorkspaceDef, resolveCardsBin } from "./resolve.ts";
 
 const execFileP = promisify(execFile);
 
@@ -35,7 +35,7 @@ export class CliCardsClient extends CardsClient {
     super();
     this.workspaceDir = opts.workspace;
     this.actor = opts.actor;
-    this.bin = opts.bin ?? process.env.CARDS_BIN ?? "cards";
+    this.bin = resolveCardsBin({ bin: opts.bin }).bin;
   }
 
   /** Run the CLI, returning stdout. stderr maps to a structured CardsError. */
@@ -48,8 +48,17 @@ export class CliCardsClient extends CardsClient {
       });
       return stdout;
     } catch (err) {
-      const e = err as { stderr?: string; code?: number | null; message?: string };
-      if (e.stderr !== undefined) throw CardsError.fromCli(e.stderr, e.code ?? null);
+      const e = err as { stderr?: string; code?: number | string | null; message?: string };
+      if (e.stderr !== undefined && typeof e.code === "number") {
+        throw CardsError.fromCli(e.stderr, e.code);
+      }
+      if (e.code === "ENOENT") {
+        throw new CardsError(
+          "cli_spawn_failed",
+          `cards binary not found (${this.bin}). Install with: go install github.com/somebox/cards/cmd/cards@latest (or set CARDS_BIN / add ~/go/bin to PATH)`,
+        );
+      }
+      if (e.stderr !== undefined) throw CardsError.fromCli(e.stderr, null);
       throw new CardsError("cli_spawn_failed", e.message ?? String(err));
     }
   }

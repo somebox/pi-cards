@@ -11,7 +11,8 @@ import {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { cardDetail, cardRows, formatError } from "./format.ts";
-import { requireClient, type SessionState } from "./session.ts";
+import { checkBacklogSnapshot } from "./resolve.ts";
+import { formatSessionStatus, requireClient, type SessionState } from "./session.ts";
 
 /** Rethrow any failure with structured content visible to the LLM. */
 export function asToolError(err: unknown): never {
@@ -26,8 +27,8 @@ export function toolText(text: string): { content: Array<{ type: "text"; text: s
 }
 
 function renderToolCall(name: string) {
-  return (args: Record<string, unknown>, theme: Theme) => {
-    const summary = Object.entries(args)
+  return (args: object, theme: Theme) => {
+    const summary = Object.entries(args as Record<string, unknown>)
       .filter(([, v]) => v !== undefined && v !== "")
       .map(([k, v]) => `${k}=${String(v)}`)
       .join(" ");
@@ -77,7 +78,22 @@ export function registerReadTools(pi: ExtensionAPI, session: SessionState): void
           limit: params.limit,
         });
         session.refreshShortIds(cards);
-        const text = cardRows(cards);
+        let text = cardRows(cards);
+        if (
+          cards.length === 0 &&
+          !params.status &&
+          !params.owner &&
+          !params.type_id &&
+          session.workspaceDir
+        ) {
+          const snap = checkBacklogSnapshot(session.workspaceDir);
+          if (snap) {
+            const cli = session.lastResolution?.bin.resolvedPath ?? "cards";
+            text +=
+              `\nnote: live DB has 0 cards, but ${snap.file} contains ${snap.lines} line(s). ` +
+              `Import it with: ${cli} import --workspace "${session.workspaceDir}" --in "${snap.file}"`;
+          }
+        }
         return { ...toolText(text), details: { text } };
       } catch (err) {
         asToolError(err);
@@ -137,6 +153,24 @@ export function registerReadTools(pi: ExtensionAPI, session: SessionState): void
       }
     },
     renderCall: renderToolCall("cards_search"),
+    renderResult: renderToolResult,
+  });
+
+  pi.registerTool({
+    name: "cards_status",
+    label: "Cards Status",
+    description:
+      "Report the current Cards workspace, backend mode (CLI or HTTP), binary availability, actor, and setup/connection instructions if no workspace is connected. Never throws not_connected.",
+    promptSnippet: "Check Cards workspace/backend connection status and setup instructions",
+    promptGuidelines: [
+      "Use cards_status to check whether this repo has a Cards workspace. If cards_status or cards_list reports not_connected (no workspace), stop immediately — do not search other repos, run find, or inspect other databases; report the status and setup steps to the user.",
+    ],
+    parameters: Type.Object({}),
+    async execute() {
+      const text = formatSessionStatus(session);
+      return { ...toolText(text), details: { text, connected: Boolean(session.client) } };
+    },
+    renderCall: renderToolCall("cards_status"),
     renderResult: renderToolResult,
   });
 }

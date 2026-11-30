@@ -7,10 +7,17 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { CardsError } from "./client.ts";
 import { loadConfig, type CardsConfig } from "./config.ts";
 import { cardDetail, cardRows, compactRow, formatError } from "./format.ts";
+import { resolveCardsBin } from "./resolve.ts";
 import { runners } from "./runner-registry.ts";
-import { requireClient, resolveSession, session, type SessionState } from "./session.ts";
+import {
+  formatSessionStatus,
+  requireClient,
+  resolveSession,
+  session,
+  type SessionState,
+} from "./session.ts";
 
-const SUBCOMMANDS = ["board", "show", "search", "use", "connect", "serve", "export", "work"];
+const SUBCOMMANDS = ["board", "show", "search", "use", "connect", "status", "serve", "export", "work"];
 
 /** Default port for `cards serve` (matches the binary's own default). */
 const DEFAULT_SERVE_PORT = 8787;
@@ -100,7 +107,7 @@ async function serveCommand(
   const resolvedPort = port ?? DEFAULT_SERVE_PORT;
   const url = `http://127.0.0.1:${resolvedPort}/`;
 
-  const bin = process.env.CARDS_BIN ?? "cards";
+  const bin = resolveCardsBin().bin;
   let child: ReturnType<typeof spawn> | undefined;
   try {
     child = spawn(
@@ -165,8 +172,18 @@ async function handle(
       }
       return;
     }
+    if (sub === "status") {
+      emit(pi, ctx, formatSessionStatus(s));
+      return;
+    }
     if (sub === "connect") {
-      await resolveSession(s, ctx.cwd, cfg, rest[0] ? { urlOverride: rest[0] } : {});
+      const target = rest[0];
+      const connectOpts = target
+        ? /^https?:\/\//i.test(target)
+          ? { urlOverride: target }
+          : { workspaceOverride: target }
+        : {};
+      await resolveSession(s, ctx.cwd, cfg, connectOpts);
       // CLI-first: when explicit HTTP was unreachable, inform (not warn) and
       // point at /cards serve so the user can start the web UI without a
       // second failed /cards connect call.
